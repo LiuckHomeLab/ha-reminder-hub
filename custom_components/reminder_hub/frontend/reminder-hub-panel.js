@@ -1,4 +1,4 @@
-// Reminder Hub Panel v0.1.13
+// Reminder Hub Panel v0.1.14
 // Editor in modale, destinatari a tendina con nomi leggibili, più orari
 // nello stesso promemoria con conferma separata per occorrenza.
 // Oggi/Prossimi/Fatti solo destinatario; Gestione ⚙️ separata.
@@ -609,9 +609,12 @@ class ReminderHubPanel extends HTMLElement {
         .map(([k,l,d])=>`<div class="switch"><div><b>${l}</b><div class="small">${d}</div></div>
           <button class="toggle ${r[k]?"on":""}" data-toggle="${k}" aria-pressed="${Boolean(r[k])}" aria-label="${l}"></button></div>`).join("")}
       </div>
-      <div class="row"><div><label>Insisti ogni / max volte</label><div class="row">
-        <input id="f-insist-every" type="number" min="5" max="1440" value="${r.insist_every_minutes||30}" aria-label="Insisti ogni minuti">
-        <input id="f-insist-max" type="number" min="1" max="10" value="${r.insist_max||3}" aria-label="Insisti massimo volte"></div></div></div>
+      <div class="row">
+        <div><label for="f-insist-every">Insisti ogni (minuti)</label>
+          <input id="f-insist-every" type="number" min="5" max="1440" value="${r.insist_every_minutes||30}" aria-label="Insisti ogni, minuti"></div>
+        <div><label for="f-insist-max">Massimo ripetizioni</label>
+          <input id="f-insist-max" type="number" min="1" max="10" value="${r.insist_max||3}" aria-label="Massimo ripetizioni"></div>
+      </div>
       <div class="phone"><div class="small" style="margin:0 0 8px">ANTEPRIMA NOTIFICA</div><div class="notif">
         <b id="pv-title">${esc(r.icon)} ${esc(r.title||"Promemoria")}</b>
         <div class="small" id="pv-msg">${esc(r.message||r.title||"")}</div>
@@ -819,5 +822,5 @@ class ReminderHubPanel extends HTMLElement {
     }catch(e){ this._error=e?.message||String(e); this._render(); }
   }
 }
-const PANEL_TAG = "reminder-hub-panel-0-1-13";
+const PANEL_TAG = "reminder-hub-panel-0-1-14";
 if (!customElements.get(PANEL_TAG)) customElements.define(PANEL_TAG, ReminderHubPanel);

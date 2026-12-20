@@ -42,7 +42,7 @@ const window = { matchMedia: () => ({ matches: true }) };
 """
 
 SCENARIO = r"""
-const Panel = registry["reminder-hub-panel-0-1-13"];
+const Panel = registry["reminder-hub-panel-0-1-14"];
 const panel = new Panel();
 const people = [{id:"luca",name:"Luca"},{id:"giulia",name:"Giulia"}];
 const base = {
