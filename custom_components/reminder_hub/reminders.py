@@ -30,6 +30,7 @@ ICONS = (
 )
 _SERVICE_RE = re.compile(r"^[a-z0-9_]+$")
 MAX_REMINDERS = 200
+MAX_TIMES = 8
 MAX_HISTORY = 500
 # Retry consegna notify: attesa crescente, poi tetto a 15 minuti.
 NOTIFY_RETRY_DELAYS_SECONDS = (30, 60, 120, 300, 600, 900)
@@ -113,6 +114,65 @@ def normalize_recipients(value: Any) -> list[str]:
     return out
 
 
+_RECIPIENT_LABELS = {
+    "famiglia": "Famiglia",
+    "google_assistant_sdk_custom": "Google Assistant",
+    "notify": "Notifica",
+    "persistent_notification": "Notifica persistente",
+    "send_message": "Invia messaggio",
+}
+
+
+def recipient_label(service: Any, known_name: Any = None) -> str:
+    """Nome leggibile destinatario; il servizio tecnico resta secondario."""
+    known = str(known_name or "").strip()
+    if known:
+        return known
+    name = str(service or "").strip().lower().removeprefix("notify.")
+    if name in _RECIPIENT_LABELS:
+        return _RECIPIENT_LABELS[name]
+    if name.startswith("mobile_app_"):
+        suffix = name[len("mobile_app_"):]
+        words = [w for w in suffix.split("_") if w]
+        # Codice modello senza parole (es. 23090ra98g): resta distinguibile,
+        # ma presentato come telefono finché il dispositivo non ha un nome.
+        if len(words) == 1 and any(c.isdigit() for c in words[0]):
+            return f"Telefono ({words[0].upper()})"
+        return " ".join(w.capitalize() for w in words) or "Telefono"
+    return " ".join(w.capitalize() for w in name.split("_") if w) or "Destinatario"
+
+
+def reminder_times(reminder: dict) -> list[str]:
+    """Orari promemoria, con fallback legacy sul singolo ``time``."""
+    raw = reminder.get("times")
+    values = raw if isinstance(raw, (list, tuple)) and raw else [reminder.get("time") or "09:00"]
+    out: list[str] = []
+    for value in values:
+        try:
+            parsed = _parse_time(value)
+        except ReminderError:
+            continue
+        if parsed not in out:
+            out.append(parsed)
+    return sorted(out) or ["09:00"]
+
+
+def _normalize_times(payload: dict, base: dict) -> list[str]:
+    if payload.get("times") is not None:
+        raw = payload.get("times")
+        if isinstance(raw, str):
+            raw = [raw]
+        if not isinstance(raw, (list, tuple)) or not raw:
+            raise ReminderError("scegli almeno un orario")
+        if len(raw) > MAX_TIMES:
+            raise ReminderError(f"massimo {MAX_TIMES} orari per promemoria")
+        times = sorted({_parse_time(value) for value in raw})
+        return times
+    if payload.get("time"):
+        return [_parse_time(payload.get("time"))]
+    return reminder_times(base)
+
+
 def normalize_reminder(
     payload: Any,
     *,
@@ -159,13 +219,15 @@ def normalize_reminder(
     end_date = _parse_date(payload.get("end_date", base.get("end_date")), "scadenza")
     if start_date and end_date and end_date < start_date:
         raise ReminderError("scadenza precedente all'inizio")
+    times = _normalize_times(payload, base)
     record = {
         "reminder_id": base.get("reminder_id") or uuid.uuid4().hex,
         "title": _clean_text(payload.get("title", base.get("title")), "nome", 80, True),
         "message": _clean_text(payload.get("message", base.get("message")), "messaggio", 300),
         "icon": icon,
         "enabled": bool(payload.get("enabled", base.get("enabled", True))),
-        "time": _parse_time(payload.get("time") or base.get("time") or "09:00"),
+        "time": times[0],  # compatibilità: primo orario
+        "times": times,
         "recurrence": recurrence,
         "days": days,
         "once_date": once_date,
@@ -282,11 +344,12 @@ def occurrences_between(
     last_day = end.date() + timedelta(days=1)
     while day <= last_day:
         if _within(reminder, day) and _matches(reminder, day):
-            when = datetime.combine(day, _at(day, reminder["time"]), tzinfo=start.tzinfo)
-            if start < when <= end:
-                out.append(when)
+            for hhmm in reminder_times(reminder):
+                when = datetime.combine(day, _at(day, hhmm), tzinfo=start.tzinfo)
+                if start < when <= end:
+                    out.append(when)
         day += timedelta(days=1)
-    return out
+    return sorted(out)
 
 
 def next_occurrence(reminder: dict, after: datetime) -> datetime | None:
@@ -300,6 +363,10 @@ def next_occurrence(reminder: dict, after: datetime) -> datetime | None:
 def group_key(reminder: dict, when: datetime) -> str:
     """Chiave gruppo: per month_end un solo 'fatto' copre tutto il mese."""
     if reminder.get("recurrence") == "month_end":
+        # Un solo orario: chiave legacy invariata. Più orari: conferma
+        # separata per fascia oraria, sempre un Fatto per mese e orario.
+        if len(reminder_times(reminder)) > 1:
+            return f"{reminder['reminder_id']}|{when:%Y-%m}|{when:%H:%M}"
         return f"{reminder['reminder_id']}|{when:%Y-%m}"
     return f"{reminder['reminder_id']}|{when.isoformat()}"
 

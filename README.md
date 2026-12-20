@@ -6,12 +6,13 @@ Promemoria configurabili da interfaccia per Home Assistant, senza automazioni sp
 
 ## Funzioni
 
-- **Pannello** in barra laterale: Oggi / Prossimi / Tutti / Fatti, editor completo, pulsante hamburger su mobile per aprire la barra laterale di Home Assistant.
+- **Pannello** in barra laterale: Oggi / Prossimi / Tutti / Fatti, editor completo in modale, pulsante hamburger su mobile per aprire la barra laterale di Home Assistant.
 - **Card** `custom:reminder-hub-card`: prossimo promemoria e da fare, pulsante Fatto, tocco apre il pannello.
+- **Più orari** nello stesso promemoria (fino a 8): ogni orario è un'occorrenza separata con conferma Fatto/Rimanda separata (es. vitamina D mattina e sera in un unico promemoria). I promemoria esistenti con un solo orario restano validi senza migrazione.
 - **Ricorrenze**: ogni giorno, giorni scelti, settimanale, mensile, ultimi N giorni del mese (un solo «Fatto» copre il mese), ogni N giorni, una tantum; inizio e scadenza/fine opzionali.
 - **Una tantum con auto-eliminazione**: elimina dopo invio, elimina dopo conferma Fatto, oppure conserva in Fatti.
 - **Visibilità**: solo **Privato** (solo il proprietario vede, modifica e conferma; nemmeno un admin) oppure **Tutti** (ogni utente autenticato vede e conferma; modifica solo proprietario, admin escluso dai privati altrui). Permessi applicati lato server su elenco, modifica, conferma e servizi.
-- **Destinatari notifica** configurabili tra i servizi `notify.*` esistenti. **Nessun default personale**: senza destinatari il promemoria resta visibile in pannello/card ma non invia notifiche (segnalato in elenco).
+- **Destinatari notifica** a menu a tendina con nomi leggibili, configurabili tra i servizi `notify.*` esistenti (il servizio tecnico è mostrato come dettaglio). **Nessun default personale**: senza destinatari il promemoria resta visibile in pannello/card ma non invia notifiche (segnalato in elenco).
 - **Notifiche** con azioni **Fatto** e **Rimanda** (Home Assistant Companion), conferma richiesta opzionale, insistenza se non confermato (ogni N minuti, massimo M volte).
 - **Storico** eventi (creato, dovuto, notificato, fatto, rimandato, saltato, auto-eliminato).
 - **Entità riepilogo** `sensor.reminder_hub_prossimo` e `binary_sensor.reminder_hub_da_fare`: solo promemoria visibili a **Tutti** (i privati non compaiono in entità condivise).

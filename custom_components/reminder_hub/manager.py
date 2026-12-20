@@ -45,6 +45,8 @@ from .reminders import (
     group_key,
     next_occurrence,
     normalize_reminder,
+    recipient_label,
+    reminder_times,
     notify_retry_delay_seconds,
     occurrence_id,
     occurrences_between,
@@ -179,16 +181,39 @@ class ReminderHubManager:
                 h for h in data["history"] if h.get("reminder_id") in visible_ids
             ][-100:]
             return {
-                "reminders": sorted(reminders, key=lambda r: (r.get("time") or "", r.get("title") or "")),
+                "reminders": sorted(reminders, key=lambda r: (reminder_times(r)[0], r.get("title") or "")),
                 "occurrences": occurrences,
                 "history": list(reversed(history)),
                 "notify_services": self.notify_services(),
                 "now": now.isoformat(),
             }
 
-    def notify_services(self) -> list[str]:
+    def notify_services(self) -> list[dict[str, str]]:
+        """Destinatari con nome leggibile e servizio tecnico secondario."""
         services = self.hass.services.async_services().get("notify", {})
-        return sorted(services.keys())
+        known: dict[str, str] = {}
+        try:
+            from homeassistant.helpers import device_registry as dr
+            from homeassistant.util import slugify
+
+            for device in dr.async_get(self.hass).devices.values():
+                display = (device.name_by_user or device.name or "").strip()
+                if not display:
+                    continue
+                for candidate in (device.name_by_user, device.name, device.model):
+                    if candidate:
+                        known.setdefault(slugify(str(candidate)), display)
+        except Exception:  # noqa: BLE001 - i nomi sono solo presentazione
+            _LOGGER.debug("Nomi dispositivi non disponibili", exc_info=True)
+        out = []
+        for service in sorted(services.keys()):
+            suffix = service[len("mobile_app_"):] if service.startswith("mobile_app_") else ""
+            out.append({
+                "id": service,
+                "name": recipient_label(service, known.get(suffix)),
+                "service": f"notify.{service}",
+            })
+        return sorted(out, key=lambda item: (item["name"].lower(), item["id"]))
 
     async def async_save(self, payload: dict, user_id: str | None, is_admin: bool) -> dict:
         async with self._lock:

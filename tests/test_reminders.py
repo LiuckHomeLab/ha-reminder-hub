@@ -15,7 +15,8 @@ _spec.loader.exec_module(_mod)
 ReminderError = _mod.ReminderError
 can_confirm, can_delete, can_edit, can_view = (
     _mod.can_confirm, _mod.can_delete, _mod.can_edit, _mod.can_view)
-group_key = _mod.group_key
+group_key, occurrence_id = _mod.group_key, _mod.occurrence_id
+recipient_label, reminder_times = _mod.recipient_label, _mod.reminder_times
 next_occurrence, occurrences_between = _mod.next_occurrence, _mod.occurrences_between
 normalize_recipients, normalize_reminder = _mod.normalize_recipients, _mod.normalize_reminder
 notify_retry_delay_seconds = _mod.notify_retry_delay_seconds
@@ -135,3 +136,40 @@ def test_notify_retry_backoff_capped():
     assert [notify_retry_delay_seconds(n) for n in range(1, 9)] == [
         30, 60, 120, 300, 600, 900, 900, 900,
     ]
+
+
+def test_multiple_times_separate_occurrences():
+    r = make(times=["18:30", "07:00", "07:00"])
+    assert r["times"] == ["07:00", "18:30"]
+    assert r["time"] == "07:00"  # compatibilità legacy
+    occ = occurrences_between(
+        r, datetime(2026, 12, 20, tzinfo=TZ), datetime(2026, 12, 21, tzinfo=TZ)
+    )
+    assert [o.strftime("%H:%M") for o in occ] == ["07:00", "18:30"]
+    assert occurrence_id(r, occ[0]) != occurrence_id(r, occ[1])
+    assert next_occurrence(r, datetime(2026, 12, 20, 8, 0, tzinfo=TZ)).hour == 18
+
+
+def test_legacy_single_time_unchanged():
+    r = make(time="07:00")
+    assert r["times"] == ["07:00"] and reminder_times({"time": "18:30"}) == ["18:30"]
+    legacy = {"reminder_id": "x", "recurrence": "month_end", "time": "18:30"}
+    when = datetime(2026, 12, 29, 18, 30, tzinfo=TZ)
+    assert group_key(legacy, when) == "x|2026-12"
+
+
+def test_month_end_multiple_times_confirm_per_slot():
+    r = make(recurrence="month_end", last_days=3, times=["07:00", "18:30"])
+    morning = datetime(2026, 12, 29, 7, 0, tzinfo=TZ)
+    evening = datetime(2026, 12, 29, 18, 30, tzinfo=TZ)
+    next_morning = datetime(2026, 12, 30, 7, 0, tzinfo=TZ)
+    assert group_key(r, morning) != group_key(r, evening)
+    assert group_key(r, morning) == group_key(r, next_morning)
+
+
+def test_recipient_labels_readable():
+    assert recipient_label("mobile_app_telefono_luca") == "Telefono Luca"
+    assert recipient_label("mobile_app_23090ra98g", "Telefono Giulia") == "Telefono Giulia"
+    assert recipient_label("mobile_app_23090ra98g") == "Telefono (23090RA98G)"
+    assert recipient_label("famiglia") == "Famiglia"
+    assert recipient_label("persistent_notification") == "Notifica persistente"

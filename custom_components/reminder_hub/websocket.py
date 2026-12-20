@@ -108,6 +108,7 @@ _COMMANDS = (
         vol.Optional("icon"): vol.Any(str, None),
         vol.Optional("enabled"): bool,
         vol.Optional("time"): str,
+        vol.Optional("times"): [str],
         vol.Optional("recurrence"): str,
         vol.Optional("days"): [int],
         vol.Optional("once_date"): vol.Any(str, None),

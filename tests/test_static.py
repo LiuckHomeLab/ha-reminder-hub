@@ -83,3 +83,18 @@ def test_no_technical_subtitle_and_define_guards():
         for line in text.splitlines():
             if "customElements.define(" in line:
                 assert "customElements.get(" in line, line
+
+
+def test_modal_dropdown_multiple_times():
+    panel = (PKG / "frontend" / "reminder-hub-panel.js").read_text()
+    websocket = (PKG / "websocket.py").read_text()
+    manager = (PKG / "manager.py").read_text()
+    assert 'role="dialog"' in panel and 'aria-modal="true"' in panel
+    assert "sheet-body" in panel and "sheet-foot" in panel
+    assert "data-recipients-toggle" in panel and "menu-list" in panel
+    assert "Nessun destinatario" in panel
+    assert "Aggiungi orario" in panel and "f-time-input" in panel
+    assert "occorrenza separata" in panel
+    assert 'vol.Optional("times")' in websocket
+    assert "recipient_label" in manager and "device_registry" in manager
+    assert "checks" not in panel  # niente più elenco checkbox destinatari
