@@ -1,4 +1,4 @@
-// Reminder Hub Card v0.1.4 — prossimo promemoria e da fare.
+// Reminder Hub Card v0.1.5 — prossimo promemoria e da fare.
 // Config: type: custom:reminder-hub-card, title opzionale.
 // Mostra solo promemoria visibili a tutti (entità riepilogo condivise);
 // i privati restano nel pannello del proprietario. Tocco: apre pannello.
@@ -65,7 +65,7 @@ class ReminderHubCard extends HTMLElement {
     });
   }
 }
-customElements.define("reminder-hub-card", ReminderHubCard);
+if (!customElements.get("reminder-hub-card")) customElements.define("reminder-hub-card", ReminderHubCard);
 
 class ReminderHubCardEditor extends HTMLElement {
   setConfig(config){ this._config={title:"Promemoria",...config}; this._render(); }
@@ -83,10 +83,10 @@ class ReminderHubCardEditor extends HTMLElement {
     }));
   }
 }
-customElements.define("reminder-hub-card-editor", ReminderHubCardEditor);
+if (!customElements.get("reminder-hub-card-editor")) customElements.define("reminder-hub-card-editor", ReminderHubCardEditor);
 
 window.customCards = window.customCards || [];
-window.customCards.push({
+if (!window.customCards.some((c) => c.type === "reminder-hub-card")) window.customCards.push({
   type:"reminder-hub-card", name:"Reminder Hub",
   description:"Prossimo promemoria e promemoria da fare",
   preview:false,

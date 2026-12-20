@@ -1,4 +1,4 @@
-// Reminder Hub Panel v0.1.4 — promemoria configurabili da interfaccia.
+// Reminder Hub Panel v0.1.5
 // Visibilità: Privato (solo proprietario) oppure Tutti. Niente altro.
 const ICONS = ["🔔","💊","☀️","💧","🐱","🐶","🗑️","🧺","🛒","📅","🏠","🚗","🌱","💡","📞","✉️","🎂","🏋️","📚","🧹"];
 const DAYS = ["L","M","M","G","V","S","D"];
@@ -124,7 +124,7 @@ class ReminderHubPanel extends HTMLElement {
         <button class="menu-fallback" data-act="menu" aria-label="Apri menu">☰</button>
       </nav>
       <header class="top"><div class="brand"><div class="logo">🔔</div><div>
-        <h1 style="margin:0">Reminder Hub</h1><div class="muted">Promemoria configurati da interfaccia, senza automazioni sparse</div></div></div>
+        <h1 style="margin:0">Reminder Hub</h1></div></div>
         <button data-act="new">＋ Nuovo promemoria</button></header>
       ${this._error?`<div class="error">${esc(this._error)}</div>`:""}
       <section class="card">
@@ -258,4 +258,4 @@ class ReminderHubPanel extends HTMLElement {
     }catch(e){ this._error=e?.message||String(e); this._render(); }
   }
 }
-customElements.define("reminder-hub-panel", ReminderHubPanel);
+if (!customElements.get("reminder-hub-panel")) customElements.define("reminder-hub-panel", ReminderHubPanel);

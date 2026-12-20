@@ -69,3 +69,17 @@ def test_no_examples_section():
     for path in PKG.rglob("*"):
         if path.suffix in (".py", ".js"):
             assert "import_example" not in path.read_text(), path
+
+
+def test_no_technical_subtitle_and_define_guards():
+    panel = (PKG / "frontend" / "reminder-hub-panel.js").read_text()
+    card = (PKG / "frontend" / "reminder-hub-card.js").read_text()
+    assert "Promemoria configurati da interfaccia" not in panel
+    assert "automazioni sparse" not in panel
+    assert 'if (!customElements.get("reminder-hub-panel"))' in panel
+    assert 'if (!customElements.get("reminder-hub-card"))' in card
+    assert 'if (!customElements.get("reminder-hub-card-editor"))' in card
+    for text in (panel, card):
+        for line in text.splitlines():
+            if "customElements.define(" in line:
+                assert "customElements.get(" in line, line
