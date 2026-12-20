@@ -1,4 +1,4 @@
-// Reminder Hub Panel v0.1.0 — promemoria configurabili da interfaccia.
+// Reminder Hub Panel v0.1.1 — promemoria configurabili da interfaccia.
 // Visibilità: Privato (solo proprietario) oppure Tutti. Niente altro.
 const ICONS = ["🔔","💊","☀️","💧","🐱","🐶","🗑️","🧺","🛒","📅","🏠","🚗","🌱","💡","📞","✉️","🎂","🏋️","📚","🧹"];
 const DAYS = ["L","M","M","G","V","S","D"];
@@ -27,8 +27,25 @@ const recurrenceLabel = (r) => ({
 
 class ReminderHubPanel extends HTMLElement {
   constructor(){ super(); this.attachShadow({mode:"open"}); this._tab="today"; this._data=null; this._edit=null; this._error=""; }
-  set hass(hass){ this._hass=hass; if(!this._data) this._load(); }
+  set hass(hass){ this._hass=hass; this._syncMenu(); if(!this._data) this._load(); }
   set panel(panel){ this._panel=panel; }
+  set narrow(narrow){ this._narrow=narrow; this._syncMenu(); }
+  _isNarrow(){
+    if(this._narrow!==undefined && this._narrow!==null) return Boolean(this._narrow);
+    return window.matchMedia("(max-width: 870px)").matches;
+  }
+  _syncMenu(){
+    const btn=this.shadowRoot?.querySelector("ha-menu-button");
+    if(btn){ btn.hass=this._hass; btn.narrow=this._isNarrow(); }
+    const bar=this.shadowRoot?.querySelector(".topbar");
+    if(bar) bar.classList.toggle("visibile",this._isNarrow());
+    const fallback=this.shadowRoot?.querySelector(".menu-fallback");
+    if(fallback) fallback.style.display=customElements.get("ha-menu-button")?"none":"";
+  }
+  _goHome(){
+    history.pushState(null,"","/");
+    window.dispatchEvent(new CustomEvent("location-changed",{detail:{replace:false}}));
+  }
   async _load(){
     try{ this._data = await this._hass.callWS({type:"reminder_hub/list"}); this._error=""; }
     catch(e){ this._error = e?.message || "Errore di caricamento"; }
@@ -79,6 +96,10 @@ class ReminderHubPanel extends HTMLElement {
     this.shadowRoot.innerHTML=`<style>
       :host{display:block;background:#0b0f14;color:#f4f7fa;font-family:Inter,system-ui,sans-serif;min-height:100%}
       .wrap{max-width:980px;margin:auto;padding:22px}.top{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap}
+      .topbar{display:flex;align-items:center;gap:8px;margin-bottom:14px}
+      .topbar .spacer{flex:1}.topbar .home-btn{display:inline-flex;align-items:center;gap:7px;background:#1b2633;color:#fff;border:1px solid #2b3a4a}
+      .menu-fallback{width:44px;height:44px;padding:0;display:none;place-items:center;background:transparent;color:#fff;font-size:24px}
+      .topbar.visibile .menu-fallback{display:grid}
       .brand{display:flex;gap:13px;align-items:center}.logo{width:50px;height:50px;border-radius:15px;background:linear-gradient(145deg,#ffb020,#ff6b35);display:grid;place-items:center;font-size:26px}
       .muted,.small{color:#9fb0c0}.small{font-size:13px;margin-top:3px}
       button{border:0;border-radius:999px;padding:10px 16px;background:#ffb020;color:#201400;font-weight:800;cursor:pointer}
@@ -104,6 +125,12 @@ class ReminderHubPanel extends HTMLElement {
       .notif{background:#1c2735;border-radius:18px;padding:14px}.actions{display:flex;gap:16px;color:#ffb86b;font-weight:850;margin-top:10px}
       .foot{display:flex;gap:10px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}
     </style><main class="wrap">
+      <nav class="topbar" aria-label="Navigazione pannello">
+        <ha-menu-button></ha-menu-button>
+        <button class="menu-fallback" data-act="menu" aria-label="Apri menu">☰</button>
+        <button class="home-btn" data-act="home" aria-label="Torna alla plancia Home">⌂ Home</button>
+        <span class="spacer"></span>
+      </nav>
       <header class="top"><div class="brand"><div class="logo">🔔</div><div>
         <h1 style="margin:0">Reminder Hub</h1><div class="muted">Promemoria configurati da interfaccia, senza automazioni sparse</div></div></div>
         <button data-act="new">＋ Nuovo promemoria</button></header>
@@ -117,6 +144,7 @@ class ReminderHubPanel extends HTMLElement {
       ${this._edit?this._editorHtml():""}
     </main>`;
     this.shadowRoot.querySelectorAll("[data-act]").forEach(el=>el.addEventListener("click",()=>this._action(el.dataset.act,el.dataset.id)));
+    this._syncMenu();
     if(this._edit) this._bindEditor();
   }
   _editorHtml(){
@@ -215,6 +243,11 @@ class ReminderHubPanel extends HTMLElement {
   }
   async _action(act,id){
     try{
+      if(act==="home"){ this._goHome(); return; }
+      if(act==="menu"){
+        this.dispatchEvent(new CustomEvent("hass-toggle-menu",{bubbles:true,composed:true}));
+        return;
+      }
       if(act==="tab"){ this._tab=id; this._render(); return; }
       if(act==="new"){ this._edit=this._blank(); this._render(); return; }
       if(act==="edit"){ this._edit={...this._reminder(id)}; this._render(); return; }

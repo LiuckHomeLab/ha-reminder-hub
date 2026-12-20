@@ -218,6 +218,111 @@ class ReminderHubManager:
                 return await self.async_save(payload, user_id, False)
         raise ReminderError("esempio non trovato")
 
+    async def async_import_reminders(
+        self,
+        reminders: Any,
+        user_id: str | None,
+        is_admin: bool,
+        update_existing: bool = False,
+    ) -> dict[str, Any]:
+        """Importa promemoria in blocco (solo admin), in modo idempotente.
+
+        La chiave di deduplica è ``import_key``; in sua assenza, se il
+        payload dichiara ``source_automation``, la chiave deriva da
+        sorgente+nome+orario (una stessa automazione può generare più
+        promemoria). Validazione completa prima di scrivere: se un
+        elemento è invalido non viene importato nulla.
+        """
+        if not is_admin or not user_id:
+            raise ReminderError("importazione riservata agli amministratori")
+        if not isinstance(reminders, list) or not reminders:
+            raise ReminderError("elenco promemoria da importare mancante")
+        if len(reminders) > MAX_REMINDERS:
+            raise ReminderError(f"massimo {MAX_REMINDERS} promemoria per importazione")
+
+        prepared: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
+        for index, raw in enumerate(reminders, start=1):
+            if not isinstance(raw, dict):
+                raise ReminderError(f"promemoria {index}: payload non valido")
+            payload = dict(raw)
+            payload.pop("reminder_id", None)
+            payload.pop("owner_id", None)
+            import_key = str(payload.get("import_key") or "").strip()
+            if not import_key and payload.get("source_automation"):
+                import_key = (
+                    f"{payload['source_automation']}|{payload.get('title', '')}"
+                    f"|{payload.get('time', '')}"
+                )
+            if import_key:
+                if import_key in seen_keys:
+                    raise ReminderError(
+                        f"promemoria {index}: chiave importazione duplicata"
+                    )
+                seen_keys.add(import_key)
+                payload["import_key"] = import_key
+            try:
+                prepared.append(
+                    normalize_reminder(payload, user_id=user_id, now_iso=_now_iso())
+                )
+            except ReminderError as err:
+                raise ReminderError(f"promemoria {index}: {err}") from err
+
+        created: list[dict[str, Any]] = []
+        updated: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        async with self._lock:
+            data = await self._loaded()
+            by_key = {
+                r.get("import_key"): r
+                for r in data["reminders"].values()
+                if r.get("import_key")
+            }
+            new_count = sum(
+                1 for r in prepared
+                if not r.get("import_key") or r["import_key"] not in by_key
+            )
+            if len(data["reminders"]) + new_count > MAX_REMINDERS:
+                raise ReminderError(f"massimo {MAX_REMINDERS} promemoria")
+            for record in prepared:
+                key = record.get("import_key")
+                existing = by_key.get(key) if key else None
+                summary = {
+                    "title": record["title"],
+                    "import_key": key,
+                }
+                if existing and not update_existing:
+                    summary["reminder_id"] = existing["reminder_id"]
+                    skipped.append(summary)
+                    continue
+                if existing:
+                    # Conserva identità, proprietario e creazione originali.
+                    record["reminder_id"] = existing["reminder_id"]
+                    record["owner_id"] = existing.get("owner_id") or user_id
+                    record["created_at"] = existing.get("created_at") or record["created_at"]
+                    data["reminders"][record["reminder_id"]] = record
+                    self._log(data, "import_updated", record, None, user_id)
+                    summary["reminder_id"] = record["reminder_id"]
+                    updated.append(summary)
+                else:
+                    data["reminders"][record["reminder_id"]] = record
+                    self._log(data, "imported", record, None, user_id)
+                    summary["reminder_id"] = record["reminder_id"]
+                    created.append(summary)
+                if key:
+                    by_key[key] = record
+            await self._save()
+        self._notify_listeners()
+        return {
+            "created": len(created),
+            "updated": len(updated),
+            "skipped": len(skipped),
+            "reminders": created + updated + skipped,
+            "created_reminders": created,
+            "updated_reminders": updated,
+            "skipped_reminders": skipped,
+        }
+
     def _auto_delete_locked(self, data: dict, reminder: dict, occ: dict, reason: str) -> None:
         """Elimina promemoria una tantum e sue occorrenze; storico resta."""
         reminder_id = reminder.get("reminder_id")

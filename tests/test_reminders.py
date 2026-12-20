@@ -109,6 +109,12 @@ def test_recipients_no_defaults():
         pass
 
 
+def test_import_key_preserved():
+    r = make(import_key="automation.esempio|Test|20:00")
+    assert r["import_key"] == "automation.esempio|Test|20:00"
+    assert make()["import_key"] is None
+
+
 def test_examples_generic_no_recipients():
     for example in examples():
         assert "recipients" not in example

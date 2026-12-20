@@ -12,7 +12,7 @@ import os
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
@@ -75,8 +75,6 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
 
 
 def _register_services(hass: HomeAssistant) -> None:
-    if hass.services.has_service(DOMAIN, "done"):
-        return
 
     async def _call(method: str, call: ServiceCall) -> None:
         manager = get_manager(hass)
@@ -106,13 +104,51 @@ def _register_services(hass: HomeAssistant) -> None:
     async def _snooze(call: ServiceCall) -> None:
         await _call("snooze", call)
 
+    async def _import_reminders(call: ServiceCall) -> dict:
+        manager = get_manager(hass)
+        if manager is None:
+            raise HomeAssistantError("Reminder Hub non configurata")
+        user_id = call.context.user_id
+        user = await hass.auth.async_get_user(user_id) if user_id else None
+        if not user or not user.is_admin:
+            raise HomeAssistantError(
+                "importazione promemoria riservata agli amministratori"
+            )
+        try:
+            return await manager.async_import_reminders(
+                call.data.get("reminders"),
+                user_id,
+                True,
+                update_existing=bool(call.data.get("update_existing", False)),
+            )
+        except ReminderError as err:
+            raise HomeAssistantError(str(err)) from err
+
     schema = vol.Schema({vol.Required("occurrence_id"): cv.string})
-    hass.services.async_register(DOMAIN, "done", _done, schema=schema)
-    hass.services.async_register(DOMAIN, "skip", _skip, schema=schema)
-    hass.services.async_register(
-        DOMAIN, "snooze", _snooze,
-        schema=schema.extend({vol.Optional("minutes"): vol.All(int, vol.Range(5, 1440))}),
-    )
+    if not hass.services.has_service(DOMAIN, "done"):
+        hass.services.async_register(DOMAIN, "done", _done, schema=schema)
+    if not hass.services.has_service(DOMAIN, "skip"):
+        hass.services.async_register(DOMAIN, "skip", _skip, schema=schema)
+    if not hass.services.has_service(DOMAIN, "snooze"):
+        hass.services.async_register(
+            DOMAIN, "snooze", _snooze,
+            schema=schema.extend(
+                {vol.Optional("minutes"): vol.All(int, vol.Range(5, 1440))}
+            ),
+        )
+    if not hass.services.has_service(DOMAIN, "import_reminders"):
+        hass.services.async_register(
+            DOMAIN,
+            "import_reminders",
+            _import_reminders,
+            schema=vol.Schema(
+                {
+                    vol.Required("reminders"): [dict],
+                    vol.Optional("update_existing", default=False): cv.boolean,
+                }
+            ),
+            supports_response=SupportsResponse.OPTIONAL,
+        )
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:

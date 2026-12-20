@@ -6,7 +6,7 @@ Promemoria configurabili da interfaccia per Home Assistant, senza automazioni sp
 
 ## Funzioni
 
-- **Pannello** in barra laterale: Oggi / Prossimi / Tutti / Fatti, editor completo, esempi generici da cui partire.
+- **Pannello** in barra laterale: Oggi / Prossimi / Tutti / Fatti, editor completo, esempi generici da cui partire, pulsante menu su mobile e ritorno **⌂ Home** sempre visibile.
 - **Card** `custom:reminder-hub-card`: prossimo promemoria e da fare, pulsante Fatto, tocco apre il pannello.
 - **Ricorrenze**: ogni giorno, giorni scelti, settimanale, mensile, ultimi N giorni del mese (un solo «Fatto» copre il mese), ogni N giorni, una tantum; inizio e scadenza/fine opzionali.
 - **Una tantum con auto-eliminazione**: elimina dopo invio, elimina dopo conferma Fatto, oppure conserva in Fatti.
@@ -15,12 +15,14 @@ Promemoria configurabili da interfaccia per Home Assistant, senza automazioni sp
 - **Notifiche** con azioni **Fatto** e **Rimanda** (Home Assistant Companion), conferma richiesta opzionale, insistenza se non confermato (ogni N minuti, massimo M volte).
 - **Storico** eventi (creato, dovuto, notificato, fatto, rimandato, saltato, auto-eliminato).
 - **Entità riepilogo** `sensor.reminder_hub_prossimo` e `binary_sensor.reminder_hub_da_fare`: solo promemoria visibili a **Tutti** (i privati non compaiono in entità condivise).
-- **Servizi** `reminder_hub.done`, `reminder_hub.skip`, `reminder_hub.snooze`.
+- **Servizi** `reminder_hub.done`, `reminder_hub.skip`, `reminder_hub.snooze` e `reminder_hub.import_reminders` (solo amministratori): crea/importa in blocco con risposta, validazione atomica e deduplica idempotente tramite `import_key` o `source_automation`+nome+orario; `update_existing` aggiorna invece di saltare.
 - **Recupero dopo riavvio**: occorrenze perse nelle ultime ore configurabili (default 12) vengono notificate; le più vecchie non generano tempeste di notifiche.
 
 ## Migrazione manuale da automazioni
 
 Gli esempi nel pannello (medicine, vitamina D, autoletture fine mese, lettiera, bidoni) sono generici e senza destinatari: importali, scegli destinatari e visibilità, verifica con «Invia prova», poi disattiva la vecchia automazione. Nessun dato personale è incluso.
+
+Per migrazioni ripetibili un amministratore può chiamare `reminder_hub.import_reminders` con `reminders` (stessi campi dell'editor) e, facoltativamente, `update_existing: true`. La risposta riporta creati, aggiornati e saltati. Le vecchie automazioni non vengono toccate dal servizio: disattivale solo dopo aver verificato i promemoria importati.
 
 ## Installazione
 

@@ -177,6 +177,9 @@ def normalize_reminder(
         "insist_every_minutes": _int_range(payload.get("insist_every_minutes", base.get("insist_every_minutes")), "insistenza minuti", 5, 1440, 30),
         "insist_max": _int_range(payload.get("insist_max", base.get("insist_max")), "insistenza max", 1, 10, 3),
         "owner_id": base.get("owner_id") or user_id,
+        "import_key": _clean_text(
+            payload.get("import_key", base.get("import_key")), "chiave importazione", 200
+        ) or None,
         "created_at": base.get("created_at") or now_iso,
         "updated_at": now_iso,
         "updated_by": user_id,

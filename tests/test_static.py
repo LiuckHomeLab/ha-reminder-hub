@@ -36,6 +36,23 @@ def test_no_suggested_object_id_assignment():
         assert "self.suggested_object_id =" not in path.read_text(), path
 
 
+def test_import_service_admin_and_panel_home():
+    init = (PKG / "__init__.py").read_text()
+    manager = (PKG / "manager.py").read_text()
+    services = (PKG / "services.yaml").read_text()
+    panel = (PKG / "frontend" / "reminder-hub-panel.js").read_text()
+    assert '"import_reminders"' in init
+    assert "SupportsResponse.OPTIONAL" in init
+    assert "user.is_admin" in init
+    assert "async_import_reminders" in manager
+    assert "source_automation" in manager
+    assert "import_reminders:" in services
+    assert "ha-menu-button" in panel
+    assert "hass-toggle-menu" in panel
+    assert 'data-act="home"' in panel
+    assert "⌂ Home" in panel
+
+
 def test_brand_and_translations():
     for name in ("icon.png", "icon@2x.png", "logo.png", "logo@2x.png"):
         assert (PKG / "brand" / name).exists()
