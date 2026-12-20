@@ -1,4 +1,4 @@
-// Reminder Hub Panel v0.1.6
+// Reminder Hub Panel v0.1.7
 // Editor in modale, destinatari a tendina con nomi leggibili, più orari
 // nello stesso promemoria con conferma separata per occorrenza.
 // Visibilità: Privato (solo proprietario) oppure Tutti. Niente altro.
@@ -430,4 +430,5 @@ class ReminderHubPanel extends HTMLElement {
     }catch(e){ this._error=e?.message||String(e); this._render(); }
   }
 }
-if (!customElements.get("reminder-hub-panel")) customElements.define("reminder-hub-panel", ReminderHubPanel);
+const PANEL_TAG = "reminder-hub-panel-0-1-7";
+if (!customElements.get(PANEL_TAG)) customElements.define(PANEL_TAG, ReminderHubPanel);

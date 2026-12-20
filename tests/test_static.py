@@ -7,6 +7,11 @@ ROOT = Path(__file__).parents[1]
 PKG = ROOT / "custom_components" / "reminder_hub"
 
 
+def manifest_version_tag():
+    manifest = json.loads((PKG / "manifest.json").read_text())
+    return manifest["version"].replace(".", "-")
+
+
 def test_versions_aligned():
     manifest = json.loads((PKG / "manifest.json").read_text())
     assert list(manifest)[:2] == ["domain", "name"]
@@ -76,7 +81,9 @@ def test_no_technical_subtitle_and_define_guards():
     card = (PKG / "frontend" / "reminder-hub-card.js").read_text()
     assert "Promemoria configurati da interfaccia" not in panel
     assert "automazioni sparse" not in panel
-    assert 'if (!customElements.get("reminder-hub-panel"))' in panel
+    version_tag = manifest_version_tag()
+    assert f'const PANEL_TAG = "reminder-hub-panel-{version_tag}";' in panel
+    assert "customElements.define(PANEL_TAG, ReminderHubPanel)" in panel
     assert 'if (!customElements.get("reminder-hub-card"))' in card
     assert 'if (!customElements.get("reminder-hub-card-editor"))' in card
     for text in (panel, card):
@@ -98,3 +105,12 @@ def test_modal_dropdown_multiple_times():
     assert 'vol.Optional("times")' in websocket
     assert "recipient_label" in manager and "device_registry" in manager
     assert "checks" not in panel  # niente più elenco checkbox destinatari
+
+
+def test_panel_registration_is_versioned_and_replaced():
+    const = (PKG / "const.py").read_text()
+    init = (PKG / "__init__.py").read_text()
+    assert 'PANEL_ELEMENT = f"reminder-hub-panel-{VERSION.replace' in const
+    assert "async_remove_panel(hass, PANEL_URL_PATH)" in init
+    assert '"module_url": f"{PANEL_URL}?v={VERSION}"' in init
+    assert 'add_extra_js_url(hass, f"{CARD_URL}?v={VERSION}")' in init

@@ -43,6 +43,7 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
         from homeassistant.components.frontend import (
             add_extra_js_url,
             async_register_built_in_panel,
+            async_remove_panel,
         )
         from homeassistant.components.http import StaticPathConfig
 
@@ -51,6 +52,12 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
             [StaticPathConfig(FRONTEND_URL, frontend_dir, False)]
         )
         add_extra_js_url(hass, f"{CARD_URL}?v={VERSION}")
+        # Sostituisci sempre la registrazione: senza rimozione, un reload
+        # dell'integrazione lascerebbe module_url/tag della versione vecchia.
+        try:
+            async_remove_panel(hass, PANEL_URL_PATH)
+        except (KeyError, ValueError):
+            pass
         try:
             async_register_built_in_panel(
                 hass,

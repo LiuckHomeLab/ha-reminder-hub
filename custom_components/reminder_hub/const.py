@@ -1,10 +1,10 @@
 """Costanti per Reminder Hub."""
 
 DOMAIN = "reminder_hub"
-VERSION = "0.1.6"
+VERSION = "0.1.7"
 FRONTEND_URL = "/reminder_hub"
 PANEL_URL_PATH = "reminder-hub"
-PANEL_ELEMENT = "reminder-hub-panel"
+PANEL_ELEMENT = f"reminder-hub-panel-{VERSION.replace('.', '-')}"  # tag versionato: bypassa la classe vecchia già registrata nella sessione frontend
 PANEL_TITLE = "Reminder Hub"
 PANEL_ICON = "mdi:bell-ring-outline"
 CARD_URL = "/reminder_hub/reminder-hub-card.js"
