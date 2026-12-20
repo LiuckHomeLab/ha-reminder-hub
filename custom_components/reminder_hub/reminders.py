@@ -1,8 +1,7 @@
-"""Logica pura Reminder Hub: validazione, ricorrenze, permessi, esempi.
+"""Logica pura Reminder Hub: validazione, ricorrenze, permessi.
 
 Nessuna dipendenza da Home Assistant: testabile da sola. Nessun dato
-personale di default: destinatari sempre da configurare, esempi generici
-con destinatari vuoti.
+personale di default: destinatari sempre da configurare.
 """
 
 from __future__ import annotations
@@ -301,30 +300,3 @@ def occurrence_id(reminder: dict, when: datetime) -> str:
     return uuid.uuid5(uuid.NAMESPACE_URL, group_key(reminder, when)).hex
 
 
-# ---------------------------------------------------------------- esempi
-
-def examples() -> list[dict[str, Any]]:
-    """Esempi generici di migrazione manuale: destinatari da scegliere."""
-    return [
-        {"key": "medicine", "title": "Medicine sera", "message": "È ora delle medicine.",
-         "icon": "💊", "time": "20:00", "recurrence": "daily",
-         "require_confirmation": True, "allow_snooze": True, "snooze_minutes": 60,
-         "insist_enabled": True, "insist_every_minutes": 30, "insist_max": 3},
-        {"key": "vitamin_d", "title": "Vitamina D", "message": "Vitamina D da dare.",
-         "icon": "☀️", "time": "08:30", "recurrence": "daily",
-         "require_confirmation": True, "allow_snooze": True, "snooze_minutes": 60,
-         "insist_enabled": False},
-        {"key": "meter_readings", "title": "Autoletture gas e acqua",
-         "message": "Autoletture di fine mese da inviare.",
-         "icon": "💧", "time": "18:30", "recurrence": "month_end", "last_days": 3,
-         "require_confirmation": True, "allow_snooze": True, "snooze_minutes": 1440,
-         "insist_enabled": False},
-        {"key": "litter", "title": "Lettiera", "message": "Lettiera da pulire.",
-         "icon": "🐱", "time": "19:00", "recurrence": "weekdays", "days": [0, 2, 4],
-         "require_confirmation": True, "allow_snooze": True, "snooze_minutes": 60,
-         "insist_enabled": False},
-        {"key": "bins", "title": "Bidoni fuori", "message": "Controlla la raccolta di domani.",
-         "icon": "🗑️", "time": "21:30", "recurrence": "daily",
-         "require_confirmation": False, "allow_snooze": False,
-         "insist_enabled": False},
-    ]

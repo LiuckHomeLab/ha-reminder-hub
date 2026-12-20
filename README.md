@@ -6,7 +6,7 @@ Promemoria configurabili da interfaccia per Home Assistant, senza automazioni sp
 
 ## Funzioni
 
-- **Pannello** in barra laterale: Oggi / Prossimi / Tutti / Fatti, editor completo, esempi generici da cui partire, pulsante hamburger su mobile per aprire la barra laterale di Home Assistant.
+- **Pannello** in barra laterale: Oggi / Prossimi / Tutti / Fatti, editor completo, pulsante hamburger su mobile per aprire la barra laterale di Home Assistant.
 - **Card** `custom:reminder-hub-card`: prossimo promemoria e da fare, pulsante Fatto, tocco apre il pannello.
 - **Ricorrenze**: ogni giorno, giorni scelti, settimanale, mensile, ultimi N giorni del mese (un solo «Fatto» copre il mese), ogni N giorni, una tantum; inizio e scadenza/fine opzionali.
 - **Una tantum con auto-eliminazione**: elimina dopo invio, elimina dopo conferma Fatto, oppure conserva in Fatti.
@@ -20,7 +20,7 @@ Promemoria configurabili da interfaccia per Home Assistant, senza automazioni sp
 
 ## Migrazione manuale da automazioni
 
-Gli esempi nel pannello (medicine, vitamina D, autoletture fine mese, lettiera, bidoni) sono generici e senza destinatari: importali, scegli destinatari e visibilità, verifica con «Invia prova», poi disattiva la vecchia automazione. Nessun dato personale è incluso.
+Crea i promemoria dal pannello scegliendo destinatari e visibilità, verifica con «Invia prova», poi disattiva la vecchia automazione.
 
 Per migrazioni ripetibili un amministratore può chiamare `reminder_hub.import_reminders` con `reminders` (stessi campi dell'editor) e, facoltativamente, `update_existing: true`. La risposta riporta creati, aggiornati e saltati. Le vecchie automazioni non vengono toccate dal servizio: disattivale solo dopo aver verificato i promemoria importati.
 

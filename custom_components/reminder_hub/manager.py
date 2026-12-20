@@ -37,7 +37,6 @@ from .reminders import (
     can_delete,
     can_edit,
     can_view,
-    examples,
     group_key,
     next_occurrence,
     normalize_reminder,
@@ -160,7 +159,6 @@ class ReminderHubManager:
                 "occurrences": occurrences,
                 "history": list(reversed(history)),
                 "notify_services": self.notify_services(),
-                "examples": examples(),
                 "now": now.isoformat(),
             }
 
@@ -209,14 +207,6 @@ class ReminderHubManager:
             await self._save()
         self._notify_listeners()
         return True
-
-    async def async_import_example(self, key: str, user_id: str | None) -> dict:
-        for example in examples():
-            if example["key"] == key:
-                payload = {k: v for k, v in example.items() if k != "key"}
-                payload["recipients"] = []  # da scegliere: nessun default
-                return await self.async_save(payload, user_id, False)
-        raise ReminderError("esempio non trovato")
 
     async def async_import_reminders(
         self,

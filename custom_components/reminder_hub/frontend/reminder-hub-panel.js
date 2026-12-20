@@ -1,4 +1,4 @@
-// Reminder Hub Panel v0.1.2 — promemoria configurabili da interfaccia.
+// Reminder Hub Panel v0.1.3 — promemoria configurabili da interfaccia.
 // Visibilità: Privato (solo proprietario) oppure Tutti. Niente altro.
 const ICONS = ["🔔","💊","☀️","💧","🐱","🐶","🗑️","🧺","🛒","📅","🏠","🚗","🌱","💡","📞","✉️","🎂","🏋️","📚","🧹"];
 const DAYS = ["L","M","M","G","V","S","D"];
@@ -86,9 +86,8 @@ class ReminderHubPanel extends HTMLElement {
           ${state}${actions}
           ${r.can_edit?`<button class="ghost" data-act="edit" data-id="${r.reminder_id}">Modifica</button>`:""}
         </div>`;
-      }).join("") : `<p class="muted">Nessun promemoria qui. Creane uno o parti da un esempio.</p>`;
+      }).join("") : `<p class="muted">Nessun promemoria qui.</p>`;
     }
-    const examples=(data?.examples||[]).map(e=>`<button class="chip" data-act="example" data-id="${e.key}">${esc(e.icon)} ${esc(e.title)}</button>`).join("");
     this.shadowRoot.innerHTML=`<style>
       :host{display:block;background:#0b0f14;color:#f4f7fa;font-family:Inter,system-ui,sans-serif;min-height:100%}
       .wrap{max-width:980px;margin:auto;padding:22px}.top{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap}
@@ -131,8 +130,6 @@ class ReminderHubPanel extends HTMLElement {
       <section class="card">
         <div class="tabs">${[["today","Oggi"],["upcoming","Prossimi"],["all","Tutti"],["done","Fatti"]].map(([k,l])=>`<button class="chip ${this._tab===k?"on":""}" data-act="tab" data-id="${k}">${l}</button>`).join("")}</div>
         ${listHtml}
-        <label>Esempi da cui partire (destinatari da scegliere)</label>
-        <div class="tabs">${examples}</div>
       </section>
       ${this._edit?this._editorHtml():""}
     </main>`;
@@ -244,10 +241,6 @@ class ReminderHubPanel extends HTMLElement {
       if(act==="new"){ this._edit=this._blank(); this._render(); return; }
       if(act==="edit"){ this._edit={...this._reminder(id)}; this._render(); return; }
       if(act==="cancel"){ this._edit=null; this._render(); return; }
-      if(act==="example"){
-        const res=await this._hass.callWS({type:"reminder_hub/import_example",key:id});
-        await this._load(); this._edit={...res.reminder}; this._render(); return;
-      }
       if(act==="save"){
         await this._hass.callWS({type:"reminder_hub/save",...this._collect()});
         this._edit=null; await this._load(); return;

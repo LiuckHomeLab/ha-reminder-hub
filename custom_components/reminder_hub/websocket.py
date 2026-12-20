@@ -86,19 +86,6 @@ def _occ_handler(method: str):
     return _handler
 
 
-async def _import_example(hass, connection, msg):
-    manager = await _guard(hass, connection, msg)
-    if not manager:
-        return
-    user_id, _ = _user(connection)
-    try:
-        record = await manager.async_import_example(msg["key"], user_id)
-    except ReminderError as err:
-        connection.send_error(msg["id"], "invalid_example", str(err))
-        return
-    connection.send_result(msg["id"], {"reminder": record})
-
-
 async def _test(hass, connection, msg):
     manager = await _guard(hass, connection, msg)
     if not manager:
@@ -146,7 +133,6 @@ _COMMANDS = (
         vol.Required("occurrence_id"): str,
         vol.Optional("minutes"): vol.Any(int, None),
     }, _occ_handler("snooze")),
-    ("import_example", {vol.Required("key"): str}, _import_example),
     ("test", {vol.Required("reminder_id"): str}, _test),
 )
 

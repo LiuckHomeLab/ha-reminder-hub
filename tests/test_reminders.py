@@ -15,7 +15,7 @@ _spec.loader.exec_module(_mod)
 ReminderError = _mod.ReminderError
 can_confirm, can_delete, can_edit, can_view = (
     _mod.can_confirm, _mod.can_delete, _mod.can_edit, _mod.can_view)
-examples, group_key = _mod.examples, _mod.group_key
+group_key = _mod.group_key
 next_occurrence, occurrences_between = _mod.next_occurrence, _mod.occurrences_between
 normalize_recipients, normalize_reminder = _mod.normalize_recipients, _mod.normalize_reminder
 
@@ -113,12 +113,6 @@ def test_import_key_preserved():
     r = make(import_key="automation.esempio|Test|20:00")
     assert r["import_key"] == "automation.esempio|Test|20:00"
     assert make()["import_key"] is None
-
-
-def test_examples_generic_no_recipients():
-    for example in examples():
-        assert "recipients" not in example
-        assert "Luca" not in str(example) and "Giulia" not in str(example)
 
 
 def test_validation():

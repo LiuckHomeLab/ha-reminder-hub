@@ -60,3 +60,12 @@ def test_brand_and_translations():
     for name in ("en.json", "it.json"):
         json.loads((PKG / "translations" / name).read_text())
     json.loads((PKG / "strings.json").read_text())
+
+
+def test_no_examples_section():
+    panel = (PKG / "frontend" / "reminder-hub-panel.js").read_text()
+    assert "Esempi da cui partire" not in panel
+    assert "import_example" not in panel
+    for path in PKG.rglob("*"):
+        if path.suffix in (".py", ".js"):
+            assert "import_example" not in path.read_text(), path
