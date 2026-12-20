@@ -47,6 +47,7 @@ from .reminders import (
     can_edit,
     can_manage_view,
     group_key,
+    is_doorbell_companion,
     known_notify_groups,
     next_occurrence,
     effective_recipient_user_ids,
@@ -54,6 +55,7 @@ from .reminders import (
     mobile_app_device_id,
     normalize_recipient_users,
     normalize_recipient_visibility,
+    recipient_is_advanced,
     recipient_visible_in_creation,
     normalize_reminder,
     person_user_id_for_phone,
@@ -321,6 +323,7 @@ class ReminderHubManager:
                     else "manual"
                 ),
                 "visible_in_creation": recipient_visible_in_creation(service, visibility),
+                "advanced": recipient_is_advanced(service),
                 "available": service in services,
                 "device_id": device_id,
                 "user_ids": user_ids,
@@ -354,6 +357,7 @@ class ReminderHubManager:
                 for u in entry["user_ids"] if u in people
             ]
         catalog.sort(key=lambda item: (
+            bool(item.get("advanced")),
             {"phone": 0, "group": 1, "other": 2}.get(item["kind"], 3),
             item["name"].lower(), item["id"],
         ))
@@ -459,7 +463,10 @@ class ReminderHubManager:
         async with self._lock:
             data = await self._loaded()
             stored = normalize_recipient_visibility(data.get("recipient_visibility"))
-            stored[service] = bool(visible)
+            # normalize scarta Doorbell Companion; non reinserirlo qui,
+            # altrimenti un vecchio toggle lo riattiverebbe in creazione.
+            if not is_doorbell_companion(service):
+                stored[service] = bool(visible)
             data["recipient_visibility"] = stored
             await self._save()
             catalog, _, _ = await self._recipient_catalog(data)

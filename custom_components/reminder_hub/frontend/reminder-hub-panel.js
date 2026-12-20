@@ -1,4 +1,4 @@
-// Reminder Hub Panel v0.1.11
+// Reminder Hub Panel v0.1.12
 // Editor in modale, destinatari a tendina con nomi leggibili, più orari
 // nello stesso promemoria con conferma separata per occorrenza.
 // Oggi/Prossimi/Fatti solo destinatario; Gestione ⚙️ separata.
@@ -31,6 +31,7 @@ const recurrenceLabel = (r) => ({
   month_end:`Ultimi ${r.last_days} giorni del mese`, interval:`Ogni ${r.interval_days} giorni`,
   once:`Una tantum ${r.once_date||""}`,
 }[r.recurrence] || r.recurrence);
+const isDoorbellCompanion = (service) => String(service||"").replace(/^notify\./,"").includes("doorbell_companion");
 const recipientFallbackName = (service) => {
   const name = String(service||"").replace(/^notify\./,"");
   const known = {famiglia:"Famiglia",google_assistant_sdk_custom:"Google Assistant",
@@ -82,18 +83,32 @@ class ReminderHubPanel extends HTMLElement {
   _reminder(id){ return (this._data?.reminders||[]).find(r=>r.reminder_id===id); }
   _recipientOptions(){
     const raw=this._data?.notify_services||[];
-    const options=raw.map(item=>typeof item==="string"
-      ? {id:item,name:recipientFallbackName(item),service:`notify.${item}`,kind:item.startsWith("mobile_app_")?"phone":"group",people:[],user_ids:[]}
-      : {id:item.id,name:item.name||recipientFallbackName(item.id),service:item.service||`notify.${item.id}`,
+    const options=raw.map(item=>{
+      if(typeof item==="string"){
+        const doorbell=isDoorbellCompanion(item);
+        return {id:item,name:recipientFallbackName(item),service:`notify.${item}`,
+          kind:item.startsWith("mobile_app_")?"phone":"group",people:[],user_ids:[],
+          advanced:doorbell,visible_in_creation:!doorbell};
+      }
+      const doorbell=isDoorbellCompanion(item.id);
+      return {id:item.id,name:item.name||recipientFallbackName(item.id),service:item.service||`notify.${item.id}`,
          kind:item.kind||(item.id.startsWith("mobile_app_")?"phone":"group"),
          people:item.people||[],user_ids:item.user_ids||[],automatic:Boolean(item.automatic),member_source:item.member_source||"manual",available:item.available!==false,
-         visible_in_creation:item.visible_in_creation!==undefined?Boolean(item.visible_in_creation):item.kind!=="other"});
+         advanced:Boolean(item.advanced)||item.kind==="other"||doorbell,
+         // Un vecchio valore salvato non riattiva Doorbell Companion.
+         visible_in_creation:doorbell?false:(item.visible_in_creation!==undefined?Boolean(item.visible_in_creation):item.kind!=="other")};
+    });
     // Destinatari già salvati ma servizio temporaneamente assente: restano visibili.
     for(const id of this._edit?.recipients||[]){
-      if(!options.some(o=>o.id===id)) options.push({id,name:recipientFallbackName(id),service:`notify.${id}`,kind:id.startsWith("mobile_app_")?"phone":"group",people:[],user_ids:[]});
+      if(!options.some(o=>o.id===id)){
+        const doorbell=isDoorbellCompanion(id);
+        options.push({id,name:recipientFallbackName(id),service:`notify.${id}`,
+          kind:id.startsWith("mobile_app_")?"phone":"group",people:[],user_ids:[],
+          advanced:doorbell,visible_in_creation:false});
+      }
     }
     const order={phone:0,group:1,other:2};
-    return options.sort((a,b)=>(order[a.kind]??3)-(order[b.kind]??3)||a.name.localeCompare(b.name,"it")||a.id.localeCompare(b.id));
+    return options.sort((a,b)=>Number(Boolean(a.advanced))-Number(Boolean(b.advanced))||(order[a.kind]??3)-(order[b.kind]??3)||a.name.localeCompare(b.name,"it")||a.id.localeCompare(b.id));
   }
   _blank(){
     return {title:"",message:"",icon:"🔔",enabled:true,time:"09:00",times:["09:00"],recurrence:"daily",days:[0,1,2,3,4,5,6],
@@ -114,9 +129,12 @@ class ReminderHubPanel extends HTMLElement {
     const people=this._data?.people||[];
     const selected=new Set(option.user_ids||[]);
     const canManage=Boolean(this._data?.can_manage_recipients);
-    const icon=option.kind==="phone"?"📱":option.kind==="group"?"👥":"⚠️";
+    const doorbell=isDoorbellCompanion(option.id);
+    const icon=doorbell?"🔔":option.kind==="phone"?"📱":option.kind==="group"?"👥":"⚠️";
     let note="", controls="";
-    if(option.kind==="phone"){
+    if(doorbell){
+      note="Servizio del citofono: non è un telefono destinatario dei promemoria.";
+    } else if(option.kind==="phone"){
       note=option.people?.length
         ? "Persona riconosciuta automaticamente dal telefono."
         : "Persona non riconosciuta: collega il telefono alla persona in Home Assistant.";
@@ -132,9 +150,9 @@ class ReminderHubPanel extends HTMLElement {
         : "Servizio non personale: senza persone, nessuno lo vede in Oggi né può confermarlo.";
     }
     const visibilityControl=`<div class="switch"><div><b>Visibile in creazione</b>
-      <div class="small">Compare nella tendina destinatari del nuovo promemoria.</div></div>
+      <div class="small">${doorbell?"Sempre nascosto nella tendina destinatari.":"Compare nella tendina destinatari del nuovo promemoria."}</div></div>
       <button class="toggle ${option.visible_in_creation?"on":""}" data-act="recipient-visibility" data-service="${esc(option.id)}"
-        aria-pressed="${Boolean(option.visible_in_creation)}" aria-label="Visibile in creazione ${esc(option.name)}" ${canManage?"":"disabled"}></button></div>`;
+        aria-pressed="${Boolean(option.visible_in_creation)}" aria-label="Visibile in creazione ${esc(option.name)}" ${canManage&&!doorbell?"":"disabled"}></button></div>`;
     if(option.kind!=="phone" && option.member_source==="configured"){
       controls=`<div class="members-box">
         <div class="members-title">${option.kind==="group"?"Membri del gruppo":"Persone associate"}</div>
@@ -154,10 +172,10 @@ class ReminderHubPanel extends HTMLElement {
       controls=`<div class="members-box"><div class="members-title">${option.kind==="group"?"Membri del gruppo":"Persone associate"}</div><div class="small">Modificabile da un amministratore.</div></div>`;
     }
     return `<div class="item"><div class="icon">${icon}</div><div class="grow">
-      <div class="title">${esc(option.name)} ${option.people?.length?'<span class="state done">✓</span>':'<span class="state due">Da associare</span>'}</div>
+      <div class="title">${esc(option.name)} ${doorbell?'<span class="state later">Avanzato</span>':option.people?.length?'<span class="state done">✓</span>':'<span class="state due">Da associare</span>'}</div>
       <div class="small">${esc(option.service)}${option.available===false?" · servizio non disponibile ora":""}</div>
       <div class="small">${note}</div>
-      ${option.kind==="phone"?`<div class="occ-row">${this._peopleChips(option.people)}</div>`:""}
+      ${option.kind==="phone"&&!doorbell?`<div class="occ-row">${this._peopleChips(option.people)}</div>`:""}
       ${controls}
       ${visibilityControl}
     </div></div>`;
@@ -172,11 +190,11 @@ class ReminderHubPanel extends HTMLElement {
     let listHtml="";
     if(this._view==="manage" && this._manageTab==="targets"){
       const options=this._recipientOptions();
-      const main=options.filter(o=>o.kind!=="other");
-      const other=options.filter(o=>o.kind==="other");
+      const main=options.filter(o=>!o.advanced);
+      const other=options.filter(o=>o.advanced);
       listHtml=`<p class="muted">I telefoni seguono automaticamente la persona. Per i gruppi scegli qui chi ne fa parte.</p>`
         + (main.length?main.map(o=>this._targetHtml(o)).join(""):`<p class="muted">Nessun telefono o gruppo disponibile.</p>`)
-        + (other.length?`<details class="advanced"><summary>Altri servizi non personali (${other.length})</summary>${other.map(o=>this._targetHtml(o)).join("")}</details>`:"");
+        + (other.length?`<details class="advanced"><summary>Servizi avanzati e non personali (${other.length})</summary>${other.map(o=>this._targetHtml(o)).join("")}</details>`:"");
     } else if(this._view==="manage"){
       listHtml=managed.length?managed.map(r=>{
         const vis=r.visibility==="private"?"🔒 Privato":"🌐 Tutti";
@@ -559,5 +577,5 @@ class ReminderHubPanel extends HTMLElement {
     }catch(e){ this._error=e?.message||String(e); this._render(); }
   }
 }
-const PANEL_TAG = "reminder-hub-panel-0-1-11";
+const PANEL_TAG = "reminder-hub-panel-0-1-12";
 if (!customElements.get(PANEL_TAG)) customElements.define(PANEL_TAG, ReminderHubPanel);

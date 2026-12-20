@@ -127,7 +127,12 @@ def test_personal_views_management_and_recipient_visibility():
     assert "is_recipient" in panel and "can_manage" in panel
     assert "Gestione" in panel and "Destinatari" in panel
     assert "Persona riconosciuta automaticamente" in panel
-    assert "Altri servizi non personali" in panel
+    assert "Servizi avanzati e non personali" in panel
+    assert "const main=options.filter(o=>!o.advanced)" in panel
+    assert "const other=options.filter(o=>o.advanced)" in panel
+    assert "isDoorbellCompanion" in panel
+    assert "visible_in_creation:doorbell?false" in panel
+    assert "Sempre nascosto nella tendina destinatari" in panel
     assert "Visibile in creazione" in panel
     assert "Membri del gruppo" in panel
     assert "Membri letti dalla configurazione del gruppo" in panel

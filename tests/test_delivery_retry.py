@@ -260,9 +260,10 @@ def test_recipient_catalog_group_visibility_and_confirm_only_recipient():
                 return [Entry()]
 
         hass.config_entries = ConfigEntries()
+        doorbell = "mobile_app_doorbell_companion_android_abc123"
         hass.services.available.update({
             "mobile_app_telefono_luca", "mobile_app_telefono_giulia",
-            "famiglia", "persistent_notification",
+            "famiglia", "persistent_notification", doorbell,
         })
         manager = manager_mod.ReminderHubManager(hass, {})
         reminder = _reminder()
@@ -280,7 +281,8 @@ def test_recipient_catalog_group_visibility_and_confirm_only_recipient():
             "occurrences": {occ["occurrence_id"]: occ},
             "history": [],
             "recipient_users": {},
-            "recipient_visibility": {},
+            # Vecchio override: non deve riattivare Doorbell Companion.
+            "recipient_visibility": {doorbell: True},
         }
         # Telefono Giulia riconosciuto dal nome persona; Luca proprietario
         # e admin ma non destinatario: niente conferma.
@@ -297,6 +299,9 @@ def test_recipient_catalog_group_visibility_and_confirm_only_recipient():
         assert catalog["famiglia"]["user_ids"] == ["luca", "giulia"]
         assert catalog["famiglia"]["member_source"] == "configured"
         assert catalog["persistent_notification"]["visible_in_creation"] is False
+        assert catalog[doorbell]["advanced"] is True
+        assert catalog[doorbell]["visible_in_creation"] is False
+        assert catalog["mobile_app_telefono_giulia"]["advanced"] is False
         try:
             await manager.async_done(occ["occurrence_id"], "luca", True)
             raise AssertionError("proprietario non destinatario doveva fallire")
@@ -309,6 +314,12 @@ def test_recipient_catalog_group_visibility_and_confirm_only_recipient():
         await manager.async_set_recipient_visibility(
             "famiglia", False, "luca", True
         )
+        doorbell_result = await manager.async_set_recipient_visibility(
+            doorbell, True, "luca", True
+        )
+        assert doorbell_result["recipient"]["advanced"] is True
+        assert doorbell_result["recipient"]["visible_in_creation"] is False
+        assert doorbell not in manager._data["recipient_visibility"]
         listed = await manager.async_list("giulia", False)
         catalog = {c["id"]: c for c in listed["notify_services"]}
         assert catalog["famiglia"]["user_ids"] == ["luca", "giulia"]

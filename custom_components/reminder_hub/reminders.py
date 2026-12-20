@@ -161,6 +161,17 @@ def recipient_kind(service: Any) -> str:
     return "group"
 
 
+def is_doorbell_companion(service: Any) -> bool:
+    """Servizio mobile_app del citofono, non un telefono personale."""
+    name = str(service or "").strip().lower().removeprefix("notify.")
+    return "doorbell_companion" in name
+
+
+def recipient_is_advanced(service: Any) -> bool:
+    """Destinatario da mostrare solo nella sezione avanzata di Gestione."""
+    return recipient_kind(service) == "other" or is_doorbell_companion(service)
+
+
 def _slug(value: Any) -> str:
     text = unicodedata.normalize("NFKD", str(value or ""))
     text = "".join(char for char in text if not unicodedata.combining(char))
@@ -276,13 +287,22 @@ def normalize_recipient_users(value: Any) -> dict[str, list[str]]:
 
 
 def normalize_recipient_visibility(value: Any) -> dict[str, bool]:
-    """Visibilità in creazione per destinatario (override salvati)."""
+    """Visibilità in creazione per destinatario (override salvati).
+
+    Un eventuale override Doorbell Companion salvato da versioni
+    precedenti viene scartato: non deve riattivarlo né in creazione
+    né nella lista principale di Gestione.
+    """
     if not isinstance(value, dict):
         return {}
     out: dict[str, bool] = {}
     for raw_service, visible in value.items():
         service = str(raw_service or "").strip().lower().removeprefix("notify.")
-        if _SERVICE_RE.match(service) and isinstance(visible, bool):
+        if (
+            _SERVICE_RE.match(service)
+            and isinstance(visible, bool)
+            and not is_doorbell_companion(service)
+        ):
             out[service] = visible
     return out
 
@@ -291,15 +311,16 @@ def recipient_visible_in_creation(service: Any, overrides: Any = None) -> bool:
     """Default: telefoni/gruppi visibili, servizi tecnici nascosti.
 
     Doorbell Companion registra un servizio mobile_app, ma non è un
-    telefono destinatario dei promemoria: nascosto di default, salvo
-    scelta esplicita in Gestione.
+    telefono destinatario dei promemoria: resta sempre nascosto in
+    creazione, anche se uno store precedente lo aveva salvato visibile.
+    In Gestione compare solo nella sezione avanzata esplicita.
     """
     name = str(service or "").strip().lower().removeprefix("notify.")
+    if is_doorbell_companion(name):
+        return False
     stored = normalize_recipient_visibility(overrides)
     if name in stored:
         return stored[name]
-    if "doorbell_companion" in name:
-        return False
     return recipient_kind(name) != "other"
 
 

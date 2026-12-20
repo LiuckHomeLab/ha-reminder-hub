@@ -17,6 +17,8 @@ can_confirm, can_delete, can_edit, can_view = (
     _mod.can_confirm, _mod.can_delete, _mod.can_edit, _mod.can_view)
 can_manage_view, is_recipient = _mod.can_manage_view, _mod.is_recipient
 recipient_kind = _mod.recipient_kind
+is_doorbell_companion = _mod.is_doorbell_companion
+recipient_is_advanced = _mod.recipient_is_advanced
 normalize_recipient_users = _mod.normalize_recipient_users
 normalize_recipient_visibility = _mod.normalize_recipient_visibility
 recipient_visible_in_creation = _mod.recipient_visible_in_creation
@@ -278,9 +280,19 @@ def test_recipient_visible_in_creation_defaults_and_overrides():
     assert recipient_visible_in_creation("persistent_notification") is False
     assert recipient_visible_in_creation("notify") is False
     doorbell = "mobile_app_doorbell_companion_android_abc123"
+    assert is_doorbell_companion(doorbell) is True
+    assert recipient_is_advanced(doorbell) is True
+    assert recipient_is_advanced("mobile_app_telefono") is False
+    assert recipient_is_advanced("persistent_notification") is True
     assert recipient_visible_in_creation(doorbell) is False
-    assert recipient_visible_in_creation(doorbell, {doorbell: True}) is True
-    overrides = {"famiglia": False, "persistent_notification": True, "x": "yes"}
+    # Regressione: un vecchio override salvato non lo riattiva.
+    assert recipient_visible_in_creation(doorbell, {doorbell: True}) is False
+    overrides = {
+        "famiglia": False,
+        "persistent_notification": True,
+        doorbell: True,
+        "x": "yes",
+    }
     assert normalize_recipient_visibility(overrides) == {
         "famiglia": False, "persistent_notification": True,
     }
