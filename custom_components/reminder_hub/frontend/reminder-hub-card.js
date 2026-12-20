@@ -1,0 +1,93 @@
+// Reminder Hub Card v0.1.0 — prossimo promemoria e da fare.
+// Config: type: custom:reminder-hub-card, title opzionale.
+// Mostra solo promemoria visibili a tutti (entità riepilogo condivise);
+// i privati restano nel pannello del proprietario. Tocco: apre pannello.
+const esc = (v) => String(v ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+const fmtWhen = (iso) => {
+  if (!iso) return "";
+  const d = new Date(iso), now = new Date();
+  const time = d.toLocaleTimeString("it-IT",{hour:"2-digit",minute:"2-digit"});
+  if (d.toDateString() === now.toDateString()) return `alle ${time}`;
+  const tomorrow = new Date(now); tomorrow.setDate(now.getDate()+1);
+  if (d.toDateString() === tomorrow.toDateString()) return `domani ${time}`;
+  return `${d.toLocaleDateString("it-IT",{day:"numeric",month:"short"})} ${time}`;
+};
+
+class ReminderHubCard extends HTMLElement {
+  constructor(){ super(); this.attachShadow({mode:"open"}); this._config={title:"Promemoria"}; this._last=""; }
+  static getStubConfig(){ return {}; }
+  static getConfigElement(){ return document.createElement("reminder-hub-card-editor"); }
+  setConfig(config){ this._config={title:"Promemoria",...config}; this._last=""; this._render(); }
+  set hass(hass){ this._hass=hass; this._render(); }
+  getCardSize(){ return 2; }
+  _sensor(){
+    const states=this._hass?.states||{};
+    if(this._config.entity && states[this._config.entity]) return states[this._config.entity];
+    return states["sensor.reminder_hub_prossimo"] || null;
+  }
+  _render(){
+    if(!this._hass) return;
+    const sensor=this._sensor();
+    const attrs=sensor?.attributes||{};
+    const due=attrs.due||[], dueCount=attrs.due_count||0;
+    const nextTitle=sensor?.state && sensor.state!=="unknown" ? sensor.state : null;
+    const key=JSON.stringify([nextTitle,attrs.next_at,dueCount,due.map(d=>d.occurrence_id),this._config.title]);
+    if(key===this._last) return; this._last=key;
+    const firstDue=due[0];
+    const subtitle = dueCount
+      ? `Da fare: ${esc(firstDue?.title||"")} ${dueCount>1?`e altri ${dueCount-1}`:""}`
+      : nextTitle ? `Prossimo: ${esc(attrs.next_icon||"🔔")} ${esc(nextTitle)} ${fmtWhen(attrs.next_at)}`
+      : "Nessun promemoria in programma";
+    this.shadowRoot.innerHTML=`<style>
+      ha-card{padding:16px;cursor:pointer}
+      .row{display:flex;gap:13px;align-items:center}
+      .icon{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;font-size:23px;background:rgba(255,176,32,.16)}
+      .grow{flex:1;min-width:0}.title{font-weight:850;font-size:17px}
+      .small{color:var(--secondary-text-color);font-size:13px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .badge{font-size:12px;font-weight:850;padding:6px 9px;border-radius:999px;background:#4a2b10;color:#ffb86b}
+      .ok{background:rgba(53,199,89,.16);color:#35c759}
+      button{border:0;border-radius:999px;padding:9px 14px;background:#ffb020;color:#201400;font-weight:800;cursor:pointer}
+    </style><ha-card><div class="row">
+      <div class="icon">🔔</div>
+      <div class="grow"><div class="title">${esc(this._config.title)}</div>
+      <div class="small">${subtitle}</div></div>
+      ${dueCount?`<span class="badge">${dueCount} da fare</span><button id="done">Fatto</button>`:`<span class="badge ok">✓ In ordine</span>`}
+    </div></ha-card>`;
+    this.shadowRoot.querySelector("ha-card").addEventListener("click",()=>{
+      history.pushState(null,"","/reminder-hub");
+      window.dispatchEvent(new CustomEvent("location-changed"));
+    });
+    const doneBtn=this.shadowRoot.querySelector("#done");
+    if(doneBtn && firstDue) doneBtn.addEventListener("click",async(ev)=>{
+      ev.stopPropagation();
+      try{ await this._hass.callWS({type:"reminder_hub/done",occurrence_id:firstDue.occurrence_id}); this._last=""; }
+      catch(e){ /* permessi: il pannello mostra l'errore */ }
+    });
+  }
+}
+customElements.define("reminder-hub-card", ReminderHubCard);
+
+class ReminderHubCardEditor extends HTMLElement {
+  setConfig(config){ this._config={title:"Promemoria",...config}; this._render(); }
+  set hass(hass){ this._hass=hass; }
+  _render(){
+    this.innerHTML=`<div style="display:grid;gap:10px">
+      <label>Titolo<input id="title" value="${esc(this._config.title)}" style="width:100%"></label>
+      <label>Entità sensore (opzionale)<input id="entity" value="${esc(this._config.entity||"")}" placeholder="sensor.reminder_hub_prossimo" style="width:100%"></label>
+    </div>`;
+    this.querySelectorAll("input").forEach(el=>el.addEventListener("change",()=>{
+      const config={...this._config,
+        title:this.querySelector("#title").value,
+        entity:this.querySelector("#entity").value||undefined};
+      this.dispatchEvent(new CustomEvent("config-changed",{detail:{config},bubbles:true,composed:true}));
+    }));
+  }
+}
+customElements.define("reminder-hub-card-editor", ReminderHubCardEditor);
+
+window.customCards = window.customCards || [];
+window.customCards.push({
+  type:"reminder-hub-card", name:"Reminder Hub",
+  description:"Prossimo promemoria e promemoria da fare",
+  preview:false,
+});

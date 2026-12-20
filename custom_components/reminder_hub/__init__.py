@@ -1,0 +1,144 @@
+"""Reminder Hub: promemoria configurabili da interfaccia.
+
+Pannello in barra laterale (privati/tutti con permessi lato
+server), card compatta, notifiche con Fatto/Rimanda, insistenza e
+storico. Nessun destinatario di default.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+
+import voluptuous as vol
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv
+
+from .const import (
+    CARD_URL,
+    DOMAIN,
+    FRONTEND_URL,
+    PANEL_ELEMENT,
+    PANEL_ICON,
+    PANEL_TITLE,
+    PANEL_URL,
+    PANEL_URL_PATH,
+    PLATFORMS,
+    VERSION,
+)
+from .manager import ReminderHubManager, get_manager
+from .reminders import ReminderError
+from .websocket import async_register_websocket
+
+_LOGGER = logging.getLogger(__name__)
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def _async_register_frontend(hass: HomeAssistant) -> None:
+    if "frontend" not in hass.config.components or "http" not in hass.config.components:
+        return
+    try:
+        from homeassistant.components.frontend import (
+            add_extra_js_url,
+            async_register_built_in_panel,
+        )
+        from homeassistant.components.http import StaticPathConfig
+
+        frontend_dir = os.path.join(os.path.dirname(__file__), "frontend")
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(FRONTEND_URL, frontend_dir, False)]
+        )
+        add_extra_js_url(hass, f"{CARD_URL}?v={VERSION}")
+        try:
+            async_register_built_in_panel(
+                hass,
+                component_name="custom",
+                sidebar_title=PANEL_TITLE,
+                sidebar_icon=PANEL_ICON,
+                frontend_url_path=PANEL_URL_PATH,
+                config={
+                    "_panel_custom": {
+                        "name": PANEL_ELEMENT,
+                        "module_url": f"{PANEL_URL}?v={VERSION}",
+                        "embed_iframe": False,
+                        "trust_external": False,
+                    }
+                },
+                require_admin=False,
+            )
+        except ValueError:
+            _LOGGER.debug("Pannello Reminder Hub già registrato")
+    except Exception:  # noqa: BLE001
+        _LOGGER.exception("Registrazione frontend Reminder Hub fallita")
+
+
+def _register_services(hass: HomeAssistant) -> None:
+    if hass.services.has_service(DOMAIN, "done"):
+        return
+
+    async def _call(method: str, call: ServiceCall) -> None:
+        manager = get_manager(hass)
+        if manager is None:
+            raise HomeAssistantError("Reminder Hub non configurata")
+        user_id = call.context.user_id
+        user = await hass.auth.async_get_user(user_id) if user_id else None
+        is_admin = bool(user and user.is_admin)
+        try:
+            if method == "done":
+                await manager.async_done(call.data["occurrence_id"], user_id, is_admin)
+            elif method == "skip":
+                await manager.async_skip(call.data["occurrence_id"], user_id, is_admin)
+            else:
+                await manager.async_snooze(
+                    call.data["occurrence_id"], call.data.get("minutes"), user_id, is_admin
+                )
+        except ReminderError as err:
+            raise HomeAssistantError(str(err)) from err
+
+    async def _done(call: ServiceCall) -> None:
+        await _call("done", call)
+
+    async def _skip(call: ServiceCall) -> None:
+        await _call("skip", call)
+
+    async def _snooze(call: ServiceCall) -> None:
+        await _call("snooze", call)
+
+    schema = vol.Schema({vol.Required("occurrence_id"): cv.string})
+    hass.services.async_register(DOMAIN, "done", _done, schema=schema)
+    hass.services.async_register(DOMAIN, "skip", _skip, schema=schema)
+    hass.services.async_register(
+        DOMAIN, "snooze", _snooze,
+        schema=schema.extend({vol.Optional("minutes"): vol.All(int, vol.Range(5, 1440))}),
+    )
+
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    async_register_websocket(hass)
+    await _async_register_frontend(hass)
+    _register_services(hass)
+    return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    manager = ReminderHubManager(hass, dict(entry.options or {}))
+    hass.data.setdefault(DOMAIN, {})["manager"] = manager
+    await manager.async_start()
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(entry.add_update_listener(_async_reload))
+    return True
+
+
+async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    manager = get_manager(hass)
+    if manager is not None:
+        await manager.async_stop()
+        hass.data.get(DOMAIN, {}).pop("manager", None)
+    return unload_ok

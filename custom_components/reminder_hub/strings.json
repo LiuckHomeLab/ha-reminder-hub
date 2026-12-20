@@ -1,0 +1,1 @@
+{"config":{"abort":{"single_instance_allowed":"Reminder Hub is already configured."},"step":{"user":{"title":"Reminder Hub","description":"Configurable reminders from the interface: panel, card, notifications with Done/Snooze."}}},"options":{"step":{"init":{"title":"Reminder Hub options","data":{"catch_up_hours":"Catch-up window after restart (hours)"}}}}}

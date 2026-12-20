@@ -1,0 +1,130 @@
+"""Test logica pura Reminder Hub (senza Home Assistant)."""
+
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import importlib.util
+
+_spec = importlib.util.spec_from_file_location(
+    "reminders",
+    Path(__file__).parents[1] / "custom_components" / "reminder_hub" / "reminders.py",
+)
+_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_mod)
+ReminderError = _mod.ReminderError
+can_confirm, can_delete, can_edit, can_view = (
+    _mod.can_confirm, _mod.can_delete, _mod.can_edit, _mod.can_view)
+examples, group_key = _mod.examples, _mod.group_key
+next_occurrence, occurrences_between = _mod.next_occurrence, _mod.occurrences_between
+normalize_recipients, normalize_reminder = _mod.normalize_recipients, _mod.normalize_reminder
+
+TZ = timezone.utc
+
+
+def make(**kw):
+    payload = {"title": "Test", "time": "20:00", "recurrence": "daily"}
+    payload.update(kw)
+    return normalize_reminder(payload, user_id="owner", now_iso="2026-12-20T08:00:00")
+
+
+def test_daily_next():
+    r = make()
+    nxt = next_occurrence(r, datetime(2026, 12, 20, 19, 0, tzinfo=TZ))
+    assert nxt == datetime(2026, 12, 20, 20, 0, tzinfo=TZ)
+    nxt = next_occurrence(r, datetime(2026, 12, 20, 20, 0, tzinfo=TZ))
+    assert nxt == datetime(2026, 12, 21, 20, 0, tzinfo=TZ)
+
+
+def test_weekdays():
+    r = make(recurrence="weekdays", days=[0, 2, 4], time="19:00")
+    # 2026-12-20 è domenica; prossimo lunedì 21.
+    nxt = next_occurrence(r, datetime(2026, 12, 20, 12, 0, tzinfo=TZ))
+    assert nxt == datetime(2026, 12, 21, 19, 0, tzinfo=TZ)
+
+
+def test_month_end_group():
+    r = make(recurrence="month_end", last_days=3, time="18:30")
+    occ = occurrences_between(
+        r, datetime(2026, 12, 1, tzinfo=TZ), datetime(2027, 1, 1, tzinfo=TZ)
+    )
+    assert [o.day for o in occ] == [29, 30, 31]
+    assert len({group_key(r, o) for o in occ}) == 1  # un Fatto copre il mese
+
+
+def test_monthly_clamp_and_interval_and_once():
+    r = make(recurrence="monthly", month_day=31, time="09:00")
+    nxt = next_occurrence(r, datetime(2026, 2, 1, tzinfo=TZ))
+    assert nxt.day == 28
+    r = make(recurrence="interval", interval_days=3, start_date="2026-12-20", time="09:00")
+    nxt = next_occurrence(r, datetime(2026, 12, 20, 10, 0, tzinfo=TZ))
+    assert nxt.day == 23
+    r = make(recurrence="once", once_date="2026-12-25", time="10:00")
+    assert next_occurrence(r, datetime(2026, 12, 26, tzinfo=TZ)) is None
+
+
+def test_end_date():
+    r = make(end_date="2026-12-21")
+    assert next_occurrence(r, datetime(2026, 12, 21, 21, 0, tzinfo=TZ)) is None
+
+
+def test_visibility_private_all_only():
+    private = make(visibility="private")
+    assert can_view(private, "owner") and can_confirm(private, "owner")
+    assert not can_view(private, "other")
+    assert not can_confirm(private, "other")
+    assert not can_edit(private, "other", is_admin=True)  # nemmeno admin
+    assert not can_delete(private, "other", is_admin=True)
+    everyone = make(visibility="all")
+    assert can_view(everyone, "other") and can_confirm(everyone, "other")
+    assert not can_edit(everyone, "other", is_admin=False)
+    assert can_edit(everyone, "other", is_admin=True)
+    assert can_edit(everyone, "owner", is_admin=False)
+    for bad in ("family", "selected", "personal"):
+        # legacy mappati, mai esposti come opzioni
+        mapped = make(visibility=bad)
+        assert mapped["visibility"] in ("private", "all")
+
+
+def test_auto_delete_once_only():
+    for mode in ("after_send", "after_done", "none"):
+        r = make(recurrence="once", once_date="2026-12-25", auto_delete=mode)
+        assert r["auto_delete"] == mode
+    try:
+        make(recurrence="daily", auto_delete="after_done")
+        raise AssertionError("auto-delete su ricorrente doveva fallire")
+    except ReminderError:
+        pass
+
+
+def test_recipients_no_defaults():
+    assert make()["recipients"] == []
+    assert normalize_recipients(["notify.mobile_app_x", "famiglia", "famiglia"]) == [
+        "mobile_app_x", "famiglia",
+    ]
+    try:
+        normalize_recipients(["notify.bad-name!"])
+        raise AssertionError("destinatario invalido doveva fallire")
+    except ReminderError:
+        pass
+
+
+def test_examples_generic_no_recipients():
+    for example in examples():
+        assert "recipients" not in example
+        assert "Luca" not in str(example) and "Giulia" not in str(example)
+
+
+def test_validation():
+    for payload in (
+        {"title": "", "time": "20:00"},
+        {"title": "x", "time": "25:00"},
+        {"title": "x", "time": "20:00", "recurrence": "weekdays", "days": []},
+        {"title": "x", "time": "20:00", "recurrence": "once"},
+        {"title": "x", "time": "20:00", "visibility": "bogus"},
+    ):
+        try:
+            normalize_reminder(payload, user_id="u")
+            raise AssertionError(f"doveva fallire: {payload}")
+        except ReminderError:
+            pass

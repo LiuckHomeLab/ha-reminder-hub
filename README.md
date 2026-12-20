@@ -1,2 +1,35 @@
-# ha-reminder-hub
-Configurable household reminders with confirmation and snooze for Home Assistant
+# Reminder Hub
+
+Promemoria configurabili da interfaccia per Home Assistant, senza automazioni sparse e senza YAML.
+
+![Pannello Reminder Hub](docs/reminder-hub-panel.png)
+
+## Funzioni
+
+- **Pannello** in barra laterale: Oggi / Prossimi / Tutti / Fatti, editor completo, esempi generici da cui partire.
+- **Card** `custom:reminder-hub-card`: prossimo promemoria e da fare, pulsante Fatto, tocco apre il pannello.
+- **Ricorrenze**: ogni giorno, giorni scelti, settimanale, mensile, ultimi N giorni del mese (un solo «Fatto» copre il mese), ogni N giorni, una tantum; inizio e scadenza/fine opzionali.
+- **Una tantum con auto-eliminazione**: elimina dopo invio, elimina dopo conferma Fatto, oppure conserva in Fatti.
+- **Visibilità**: solo **Privato** (solo il proprietario vede, modifica e conferma; nemmeno un admin) oppure **Tutti** (ogni utente autenticato vede e conferma; modifica solo proprietario, admin escluso dai privati altrui). Permessi applicati lato server su elenco, modifica, conferma e servizi.
+- **Destinatari notifica** configurabili tra i servizi `notify.*` esistenti. **Nessun default personale**: senza destinatari il promemoria resta visibile in pannello/card ma non invia notifiche (segnalato in elenco).
+- **Notifiche** con azioni **Fatto** e **Rimanda** (Home Assistant Companion), conferma richiesta opzionale, insistenza se non confermato (ogni N minuti, massimo M volte).
+- **Storico** eventi (creato, dovuto, notificato, fatto, rimandato, saltato, auto-eliminato).
+- **Entità riepilogo** `sensor.reminder_hub_prossimo` e `binary_sensor.reminder_hub_da_fare`: solo promemoria visibili a **Tutti** (i privati non compaiono in entità condivise).
+- **Servizi** `reminder_hub.done`, `reminder_hub.skip`, `reminder_hub.snooze`.
+- **Recupero dopo riavvio**: occorrenze perse nelle ultime ore configurabili (default 12) vengono notificate; le più vecchie non generano tempeste di notifiche.
+
+## Migrazione manuale da automazioni
+
+Gli esempi nel pannello (medicine, vitamina D, autoletture fine mese, lettiera, bidoni) sono generici e senza destinatari: importali, scegli destinatari e visibilità, verifica con «Invia prova», poi disattiva la vecchia automazione. Nessun dato personale è incluso.
+
+## Installazione
+
+Marketplace/HACS: aggiungi questo repository come integrazione personalizzata, installa, riavvia e aggiungi **Reminder Hub** da Impostazioni → Dispositivi e servizi. Scaricare non basta: va aggiunta come integrazione.
+
+Manuale: copia `custom_components/reminder_hub` in `config/custom_components/`, riavvia e aggiungi l'integrazione.
+
+## Limiti dichiarati
+
+- Le azioni Fatto/Rimanda in notifica richiedono l'app Companion; senza, si conferma da pannello/card.
+- I destinatari sono servizi `notify.*`: scegli i telefoni coerenti con la visibilità (per un privato, il telefono del proprietario).
+- L'auto-eliminazione «dopo invio» scatta solo se la notifica parte verso almeno un destinatario esistente.

@@ -1,0 +1,33 @@
+done:
+  name: Segna fatto
+  description: Segna come fatta un'occorrenza di promemoria (permessi privato/tutti applicati).
+  fields:
+    occurrence_id:
+      name: ID occorrenza
+      required: true
+      selector:
+        text:
+skip:
+  name: Salta
+  description: Salta un'occorrenza di promemoria.
+  fields:
+    occurrence_id:
+      name: ID occorrenza
+      required: true
+      selector:
+        text:
+snooze:
+  name: Rimanda
+  description: Rimanda un'occorrenza di promemoria.
+  fields:
+    occurrence_id:
+      name: ID occorrenza
+      required: true
+      selector:
+        text:
+    minutes:
+      name: Minuti
+      selector:
+        number:
+          min: 5
+          max: 1440

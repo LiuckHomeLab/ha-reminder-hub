@@ -1,0 +1,16 @@
+"""Costanti per Reminder Hub."""
+
+DOMAIN = "reminder_hub"
+VERSION = "0.1.0"
+FRONTEND_URL = "/reminder_hub"
+PANEL_URL_PATH = "reminder-hub"
+PANEL_ELEMENT = "reminder-hub-panel"
+PANEL_TITLE = "Reminder Hub"
+PANEL_ICON = "mdi:bell-ring-outline"
+CARD_URL = "/reminder_hub/reminder-hub-card.js"
+PANEL_URL = "/reminder_hub/reminder-hub-panel.js"
+STORAGE_KEY = "reminder_hub.data"
+STORAGE_VERSION = 1
+PLATFORMS = ["sensor", "binary_sensor"]
+ACTION_DONE_PREFIX = "REMINDER_HUB_DONE_"
+ACTION_SNOOZE_PREFIX = "REMINDER_HUB_SNOOZE_"

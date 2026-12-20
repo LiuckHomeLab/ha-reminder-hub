@@ -1,0 +1,164 @@
+"""Comandi websocket Reminder Hub.
+
+Permessi lato server: privato = solo proprietario (nemmeno admin);
+tutti = ogni utente autenticato vede/conferma; modifica proprietario
+(admin solo su "tutti", mai su privato altrui). L'id promemoria viaggia come ``reminder_id`` (``id``
+è riservato da HA per la richiesta websocket).
+"""
+
+from __future__ import annotations
+
+import voluptuous as vol
+from homeassistant.components import websocket_api
+from homeassistant.core import HomeAssistant, callback
+
+from .const import DOMAIN
+from .manager import get_manager
+from .reminders import ReminderError
+
+
+def _user(connection):
+    user = connection.user
+    return (user.id if user else None, bool(user and user.is_admin))
+
+
+async def _guard(hass, connection, msg):
+    manager = get_manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_configured", "Reminder Hub non configurata")
+    return manager
+
+
+async def _list(hass, connection, msg):
+    manager = await _guard(hass, connection, msg)
+    if manager:
+        user_id, is_admin = _user(connection)
+        connection.send_result(msg["id"], await manager.async_list(user_id, is_admin))
+
+
+async def _save(hass, connection, msg):
+    manager = await _guard(hass, connection, msg)
+    if not manager:
+        return
+    user_id, is_admin = _user(connection)
+    payload = {k: v for k, v in msg.items() if k not in ("id", "type")}
+    try:
+        record = await manager.async_save(payload, user_id, is_admin)
+    except ReminderError as err:
+        connection.send_error(msg["id"], "invalid_reminder", str(err))
+        return
+    connection.send_result(msg["id"], {"reminder": record})
+
+
+async def _delete(hass, connection, msg):
+    manager = await _guard(hass, connection, msg)
+    if not manager:
+        return
+    user_id, is_admin = _user(connection)
+    try:
+        deleted = await manager.async_delete(msg["reminder_id"], user_id, is_admin)
+    except ReminderError as err:
+        connection.send_error(msg["id"], "not_allowed", str(err))
+        return
+    connection.send_result(msg["id"], {"deleted": deleted})
+
+
+def _occ_handler(method: str):
+    async def _handler(hass, connection, msg):
+        manager = await _guard(hass, connection, msg)
+        if not manager:
+            return
+        user_id, is_admin = _user(connection)
+        try:
+            if method == "snooze":
+                result = await manager.async_snooze(
+                    msg["occurrence_id"], msg.get("minutes"), user_id, is_admin
+                )
+            elif method == "done":
+                result = await manager.async_done(msg["occurrence_id"], user_id, is_admin)
+            else:
+                result = await manager.async_skip(msg["occurrence_id"], user_id, is_admin)
+        except ReminderError as err:
+            connection.send_error(msg["id"], "invalid_occurrence", str(err))
+            return
+        connection.send_result(msg["id"], {"occurrence": result})
+
+    return _handler
+
+
+async def _import_example(hass, connection, msg):
+    manager = await _guard(hass, connection, msg)
+    if not manager:
+        return
+    user_id, _ = _user(connection)
+    try:
+        record = await manager.async_import_example(msg["key"], user_id)
+    except ReminderError as err:
+        connection.send_error(msg["id"], "invalid_example", str(err))
+        return
+    connection.send_result(msg["id"], {"reminder": record})
+
+
+async def _test(hass, connection, msg):
+    manager = await _guard(hass, connection, msg)
+    if not manager:
+        return
+    user_id, is_admin = _user(connection)
+    try:
+        sent = await manager.async_test(msg["reminder_id"], user_id, is_admin)
+    except ReminderError as err:
+        connection.send_error(msg["id"], "test_failed", str(err))
+        return
+    connection.send_result(msg["id"], {"sent": sent})
+
+
+_COMMANDS = (
+    ("list", {}, _list),
+    ("save", {
+        vol.Required("title"): str,
+        vol.Optional("reminder_id"): vol.Any(str, None),
+        vol.Optional("message"): vol.Any(str, None),
+        vol.Optional("icon"): vol.Any(str, None),
+        vol.Optional("enabled"): bool,
+        vol.Optional("time"): str,
+        vol.Optional("recurrence"): str,
+        vol.Optional("days"): [int],
+        vol.Optional("once_date"): vol.Any(str, None),
+        vol.Optional("auto_delete"): str,
+        vol.Optional("month_day"): vol.Any(int, None),
+        vol.Optional("last_days"): vol.Any(int, None),
+        vol.Optional("interval_days"): vol.Any(int, None),
+        vol.Optional("start_date"): vol.Any(str, None),
+        vol.Optional("end_date"): vol.Any(str, None),
+        vol.Optional("recipients"): [str],
+        vol.Optional("visibility"): str,
+        vol.Optional("require_confirmation"): bool,
+        vol.Optional("allow_snooze"): bool,
+        vol.Optional("snooze_minutes"): vol.Any(int, None),
+        vol.Optional("insist_enabled"): bool,
+        vol.Optional("insist_every_minutes"): vol.Any(int, None),
+        vol.Optional("insist_max"): vol.Any(int, None),
+    }, _save),
+    ("delete", {vol.Required("reminder_id"): str}, _delete),
+    ("done", {vol.Required("occurrence_id"): str}, _occ_handler("done")),
+    ("skip", {vol.Required("occurrence_id"): str}, _occ_handler("skip")),
+    ("snooze", {
+        vol.Required("occurrence_id"): str,
+        vol.Optional("minutes"): vol.Any(int, None),
+    }, _occ_handler("snooze")),
+    ("import_example", {vol.Required("key"): str}, _import_example),
+    ("test", {vol.Required("reminder_id"): str}, _test),
+)
+
+
+@callback
+def async_register_websocket(hass: HomeAssistant) -> None:
+    data = hass.data.setdefault(DOMAIN, {})
+    if data.get("websocket_registered"):
+        return
+    data["websocket_registered"] = True
+    for suffix, schema, handler in _COMMANDS:
+        command = websocket_api.websocket_command(
+            {vol.Required("type"): f"{DOMAIN}/{suffix}", **schema}
+        )(websocket_api.async_response(handler))
+        websocket_api.async_register_command(hass, command)

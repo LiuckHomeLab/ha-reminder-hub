@@ -1,0 +1,18 @@
+{
+  "domain": "reminder_hub",
+  "name": "Reminder Hub",
+  "codeowners": [
+    "@LiuckHomeLab"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "http",
+    "websocket_api"
+  ],
+  "documentation": "https://github.com/LiuckHomeLab/ha-reminder-hub",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/LiuckHomeLab/ha-reminder-hub/issues",
+  "version": "0.1.0"
+}

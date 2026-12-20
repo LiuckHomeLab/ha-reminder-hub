@@ -1,0 +1,327 @@
+"""Logica pura Reminder Hub: validazione, ricorrenze, permessi, esempi.
+
+Nessuna dipendenza da Home Assistant: testabile da sola. Nessun dato
+personale di default: destinatari sempre da configurare, esempi generici
+con destinatari vuoti.
+"""
+
+from __future__ import annotations
+
+import calendar
+import re
+import uuid
+from datetime import date, datetime, time, timedelta
+from typing import Any
+
+RECURRENCES = (
+    "once",
+    "daily",
+    "weekdays",
+    "weekly",
+    "monthly",
+    "month_end",
+    "interval",
+)
+VISIBILITIES = ("private", "all")
+AUTO_DELETE = ("none", "after_send", "after_done")
+LEGACY_VISIBILITIES = {"personal": "private", "family": "all", "selected": "private"}
+ICONS = (
+    "🔔", "💊", "☀️", "💧", "🐱", "🐶", "🗑️", "🧺", "🛒", "📅",
+    "🏠", "🚗", "🌱", "💡", "📞", "✉️", "🎂", "🏋️", "📚", "🧹",
+)
+_SERVICE_RE = re.compile(r"^[a-z0-9_]+$")
+MAX_REMINDERS = 200
+MAX_HISTORY = 500
+
+
+class ReminderError(ValueError):
+    """Payload promemoria non valido."""
+
+
+def _clean_text(value: Any, field: str, limit: int, required: bool = False) -> str:
+    text = str(value or "").strip()
+    if required and not text:
+        raise ReminderError(f"{field} richiesto")
+    if len(text) > limit:
+        raise ReminderError(f"{field} troppo lungo (max {limit})")
+    return text
+
+
+def _parse_time(value: Any) -> str:
+    text = str(value or "").strip()
+    parts = text.split(":")
+    if len(parts) < 2:
+        raise ReminderError("orario non valido (HH:MM)")
+    try:
+        hour, minute = int(parts[0]), int(parts[1])
+    except ValueError as err:
+        raise ReminderError("orario non valido (HH:MM)") from err
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ReminderError("orario non valido (HH:MM)")
+    return f"{hour:02d}:{minute:02d}"
+
+
+def _parse_date(value: Any, field: str) -> str | None:
+    if value in (None, ""):
+        return None
+    try:
+        return date.fromisoformat(str(value)[:10]).isoformat()
+    except ValueError as err:
+        raise ReminderError(f"{field} non valida (YYYY-MM-DD)") from err
+
+
+def _int_range(value: Any, field: str, low: int, high: int, default: int) -> int:
+    if value in (None, ""):
+        return default
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as err:
+        raise ReminderError(f"{field} non valido") from err
+    if not low <= number <= high:
+        raise ReminderError(f"{field} fuori intervallo {low}-{high}")
+    return number
+
+
+def normalize_recipients(value: Any) -> list[str]:
+    """Destinatari: nomi servizio notify senza dominio, es. ``mobile_app_telefono``."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        raise ReminderError("destinatari non validi")
+    out: list[str] = []
+    for item in value:
+        name = str(item or "").strip().lower()
+        if name.startswith("notify."):
+            name = name[len("notify."):]
+        if not name:
+            continue
+        if not _SERVICE_RE.match(name):
+            raise ReminderError(f"destinatario non valido: {item}")
+        if name not in out:
+            out.append(name)
+    if len(out) > 20:
+        raise ReminderError("troppi destinatari (max 20)")
+    return out
+
+
+def normalize_reminder(
+    payload: Any,
+    *,
+    user_id: str | None,
+    existing: dict[str, Any] | None = None,
+    now_iso: str = "",
+) -> dict[str, Any]:
+    """Valida e normalizza un promemoria. ``existing`` per le modifiche."""
+    if not isinstance(payload, dict):
+        raise ReminderError("payload non valido")
+    base = existing or {}
+    recurrence = str(payload.get("recurrence") or base.get("recurrence") or "daily")
+    if recurrence not in RECURRENCES:
+        raise ReminderError(f"ricorrenza non valida: {recurrence}")
+    visibility = str(payload.get("visibility") or base.get("visibility") or "all")
+    visibility = LEGACY_VISIBILITIES.get(visibility, visibility)
+    if visibility not in VISIBILITIES:
+        raise ReminderError(f"visibilità non valida: {visibility}")
+    icon = _clean_text(payload.get("icon") or base.get("icon") or "🔔", "icona", 8)
+    days_raw = payload.get("days", base.get("days", []))
+    days: list[int] = []
+    if isinstance(days_raw, (list, tuple)):
+        for day in days_raw:
+            try:
+                number = int(day)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= number <= 6 and number not in days:
+                days.append(number)
+    days.sort()
+    if recurrence in ("weekdays", "weekly") and not days:
+        raise ReminderError("scegli almeno un giorno della settimana")
+    if recurrence == "weekly":
+        days = days[:1]
+    auto_delete = str(payload.get("auto_delete") or base.get("auto_delete") or "none")
+    if auto_delete not in AUTO_DELETE:
+        raise ReminderError(f"auto-eliminazione non valida: {auto_delete}")
+    if auto_delete != "none" and recurrence != "once":
+        raise ReminderError("auto-eliminazione solo per promemoria una tantum")
+    once_date = _parse_date(payload.get("once_date", base.get("once_date")), "data")
+    if recurrence == "once" and not once_date:
+        raise ReminderError("data richiesta per promemoria una tantum")
+    start_date = _parse_date(payload.get("start_date", base.get("start_date")), "inizio")
+    end_date = _parse_date(payload.get("end_date", base.get("end_date")), "scadenza")
+    if start_date and end_date and end_date < start_date:
+        raise ReminderError("scadenza precedente all'inizio")
+    record = {
+        "reminder_id": base.get("reminder_id") or uuid.uuid4().hex,
+        "title": _clean_text(payload.get("title", base.get("title")), "nome", 80, True),
+        "message": _clean_text(payload.get("message", base.get("message")), "messaggio", 300),
+        "icon": icon,
+        "enabled": bool(payload.get("enabled", base.get("enabled", True))),
+        "time": _parse_time(payload.get("time") or base.get("time") or "09:00"),
+        "recurrence": recurrence,
+        "days": days,
+        "once_date": once_date,
+        "auto_delete": auto_delete,
+        "month_day": _int_range(payload.get("month_day", base.get("month_day")), "giorno del mese", 1, 31, 1),
+        "last_days": _int_range(payload.get("last_days", base.get("last_days")), "ultimi giorni", 1, 7, 3),
+        "interval_days": _int_range(payload.get("interval_days", base.get("interval_days")), "intervallo giorni", 1, 365, 2),
+        "start_date": start_date,
+        "end_date": end_date,
+        "recipients": normalize_recipients(payload.get("recipients", base.get("recipients", []))),
+        "visibility": visibility,
+        "require_confirmation": bool(payload.get("require_confirmation", base.get("require_confirmation", True))),
+        "allow_snooze": bool(payload.get("allow_snooze", base.get("allow_snooze", True))),
+        "snooze_minutes": _int_range(payload.get("snooze_minutes", base.get("snooze_minutes")), "rimanda minuti", 5, 1440, 60),
+        "insist_enabled": bool(payload.get("insist_enabled", base.get("insist_enabled", False))),
+        "insist_every_minutes": _int_range(payload.get("insist_every_minutes", base.get("insist_every_minutes")), "insistenza minuti", 5, 1440, 30),
+        "insist_max": _int_range(payload.get("insist_max", base.get("insist_max")), "insistenza max", 1, 10, 3),
+        "owner_id": base.get("owner_id") or user_id,
+        "created_at": base.get("created_at") or now_iso,
+        "updated_at": now_iso,
+        "updated_by": user_id,
+    }
+    return record
+
+
+# ---------------------------------------------------------------- permessi
+
+def _visibility(reminder: dict) -> str:
+    value = str(reminder.get("visibility") or "all")
+    return LEGACY_VISIBILITIES.get(value, value)
+
+
+def is_participant(reminder: dict, user_id: str | None) -> bool:
+    """Proprietario sempre; all = tutti gli autenticati; private = solo proprietario."""
+    if user_id and reminder.get("owner_id") == user_id:
+        return True
+    visibility = _visibility(reminder)
+    if visibility == "all":
+        return True
+    return False
+
+
+def can_view(reminder: dict, user_id: str | None) -> bool:
+    return is_participant(reminder, user_id)
+
+
+def can_confirm(reminder: dict, user_id: str | None) -> bool:
+    """Fatto/Rimanda/Salta: solo partecipanti (privata = proprietario)."""
+    return is_participant(reminder, user_id)
+
+
+def can_edit(reminder: dict, user_id: str | None, is_admin: bool) -> bool:
+    # Modifica: proprietario; admin solo su "tutti", mai su privato altrui.
+    if user_id and reminder.get("owner_id") == user_id:
+        return True
+    return is_admin and _visibility(reminder) != "private"
+
+
+def can_delete(reminder: dict, user_id: str | None, is_admin: bool) -> bool:
+    return can_edit(reminder, user_id, is_admin)
+
+
+# ---------------------------------------------------------------- ricorrenze
+
+def _at(day: date, hhmm: str) -> time:
+    hour, minute = hhmm.split(":")
+    return time(int(hour), int(minute))
+
+
+def _matches(reminder: dict, day: date) -> bool:
+    recurrence = reminder["recurrence"]
+    if recurrence == "once":
+        return reminder.get("once_date") == day.isoformat()
+    if recurrence == "daily":
+        return True
+    if recurrence in ("weekdays", "weekly"):
+        return day.weekday() in reminder.get("days", [])
+    if recurrence == "monthly":
+        last = calendar.monthrange(day.year, day.month)[1]
+        return day.day == min(int(reminder.get("month_day", 1)), last)
+    if recurrence == "month_end":
+        last = calendar.monthrange(day.year, day.month)[1]
+        return day.day > last - int(reminder.get("last_days", 3))
+    if recurrence == "interval":
+        start_raw = reminder.get("start_date")
+        if not start_raw:
+            return True
+        start = date.fromisoformat(start_raw)
+        if day < start:
+            return False
+        return (day - start).days % int(reminder.get("interval_days", 2)) == 0
+    return False
+
+
+def _within(reminder: dict, day: date) -> bool:
+    if reminder.get("start_date") and day.isoformat() < reminder["start_date"]:
+        return False
+    if reminder.get("end_date") and day.isoformat() > reminder["end_date"]:
+        return False
+    return True
+
+
+def occurrences_between(
+    reminder: dict, start: datetime, end: datetime
+) -> list[datetime]:
+    """Occorrenze programmate in (start, end], fuso di start/end."""
+    if not reminder.get("enabled", True):
+        return []
+    out: list[datetime] = []
+    day = start.date() - timedelta(days=1)
+    last_day = end.date() + timedelta(days=1)
+    while day <= last_day:
+        if _within(reminder, day) and _matches(reminder, day):
+            when = datetime.combine(day, _at(day, reminder["time"]), tzinfo=start.tzinfo)
+            if start < when <= end:
+                out.append(when)
+        day += timedelta(days=1)
+    return out
+
+
+def next_occurrence(reminder: dict, after: datetime) -> datetime | None:
+    """Prossima occorrenza strettamente dopo ``after`` (max ~400 giorni)."""
+    if not reminder.get("enabled", True):
+        return None
+    found = occurrences_between(reminder, after, after + timedelta(days=400))
+    return found[0] if found else None
+
+
+def group_key(reminder: dict, when: datetime) -> str:
+    """Chiave gruppo: per month_end un solo 'fatto' copre tutto il mese."""
+    if reminder.get("recurrence") == "month_end":
+        return f"{reminder['reminder_id']}|{when:%Y-%m}"
+    return f"{reminder['reminder_id']}|{when.isoformat()}"
+
+
+def occurrence_id(reminder: dict, when: datetime) -> str:
+    return uuid.uuid5(uuid.NAMESPACE_URL, group_key(reminder, when)).hex
+
+
+# ---------------------------------------------------------------- esempi
+
+def examples() -> list[dict[str, Any]]:
+    """Esempi generici di migrazione manuale: destinatari da scegliere."""
+    return [
+        {"key": "medicine", "title": "Medicine sera", "message": "È ora delle medicine.",
+         "icon": "💊", "time": "20:00", "recurrence": "daily",
+         "require_confirmation": True, "allow_snooze": True, "snooze_minutes": 60,
+         "insist_enabled": True, "insist_every_minutes": 30, "insist_max": 3},
+        {"key": "vitamin_d", "title": "Vitamina D", "message": "Vitamina D da dare.",
+         "icon": "☀️", "time": "08:30", "recurrence": "daily",
+         "require_confirmation": True, "allow_snooze": True, "snooze_minutes": 60,
+         "insist_enabled": False},
+        {"key": "meter_readings", "title": "Autoletture gas e acqua",
+         "message": "Autoletture di fine mese da inviare.",
+         "icon": "💧", "time": "18:30", "recurrence": "month_end", "last_days": 3,
+         "require_confirmation": True, "allow_snooze": True, "snooze_minutes": 1440,
+         "insist_enabled": False},
+        {"key": "litter", "title": "Lettiera", "message": "Lettiera da pulire.",
+         "icon": "🐱", "time": "19:00", "recurrence": "weekdays", "days": [0, 2, 4],
+         "require_confirmation": True, "allow_snooze": True, "snooze_minutes": 60,
+         "insist_enabled": False},
+        {"key": "bins", "title": "Bidoni fuori", "message": "Controlla la raccolta di domani.",
+         "icon": "🗑️", "time": "21:30", "recurrence": "daily",
+         "require_confirmation": False, "allow_snooze": False,
+         "insist_enabled": False},
+    ]

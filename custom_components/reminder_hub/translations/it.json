@@ -1,0 +1,1 @@
+{"config":{"abort":{"single_instance_allowed":"Reminder Hub è già configurata."},"step":{"user":{"title":"Reminder Hub","description":"Promemoria configurabili da interfaccia: pannello, card, notifiche con Fatto/Rimanda."}}},"options":{"step":{"init":{"title":"Opzioni Reminder Hub","data":{"catch_up_hours":"Finestra di recupero dopo riavvio (ore)"}}}}}
