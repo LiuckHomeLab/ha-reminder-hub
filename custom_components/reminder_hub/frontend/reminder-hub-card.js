@@ -1,4 +1,4 @@
-// Reminder Hub Card v0.1.1 — prossimo promemoria e da fare.
+// Reminder Hub Card v0.1.2 — prossimo promemoria e da fare.
 // Config: type: custom:reminder-hub-card, title opzionale.
 // Mostra solo promemoria visibili a tutti (entità riepilogo condivise);
 // i privati restano nel pannello del proprietario. Tocco: apre pannello.

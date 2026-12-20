@@ -36,7 +36,7 @@ def test_no_suggested_object_id_assignment():
         assert "self.suggested_object_id =" not in path.read_text(), path
 
 
-def test_import_service_admin_and_panel_home():
+def test_import_service_admin_and_panel_menu():
     init = (PKG / "__init__.py").read_text()
     manager = (PKG / "manager.py").read_text()
     services = (PKG / "services.yaml").read_text()
@@ -49,8 +49,9 @@ def test_import_service_admin_and_panel_home():
     assert "import_reminders:" in services
     assert "ha-menu-button" in panel
     assert "hass-toggle-menu" in panel
-    assert 'data-act="home"' in panel
-    assert "⌂ Home" in panel
+    assert 'data-act="menu"' in panel
+    assert "⌂ Home" not in panel
+    assert "home-btn" not in panel
 
 
 def test_brand_and_translations():

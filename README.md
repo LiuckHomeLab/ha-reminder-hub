@@ -6,7 +6,7 @@ Promemoria configurabili da interfaccia per Home Assistant, senza automazioni sp
 
 ## Funzioni
 
-- **Pannello** in barra laterale: Oggi / Prossimi / Tutti / Fatti, editor completo, esempi generici da cui partire, pulsante menu su mobile e ritorno **⌂ Home** sempre visibile.
+- **Pannello** in barra laterale: Oggi / Prossimi / Tutti / Fatti, editor completo, esempi generici da cui partire, pulsante hamburger su mobile per aprire la barra laterale di Home Assistant.
 - **Card** `custom:reminder-hub-card`: prossimo promemoria e da fare, pulsante Fatto, tocco apre il pannello.
 - **Ricorrenze**: ogni giorno, giorni scelti, settimanale, mensile, ultimi N giorni del mese (un solo «Fatto» copre il mese), ogni N giorni, una tantum; inizio e scadenza/fine opzionali.
 - **Una tantum con auto-eliminazione**: elimina dopo invio, elimina dopo conferma Fatto, oppure conserva in Fatti.
