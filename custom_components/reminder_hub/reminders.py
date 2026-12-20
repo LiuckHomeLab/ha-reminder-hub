@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import calendar
 import re
+import unicodedata
 import uuid
 from datetime import date, datetime, time, timedelta
 from typing import Any
@@ -160,6 +161,56 @@ def recipient_kind(service: Any) -> str:
     return "group"
 
 
+def _slug(value: Any) -> str:
+    text = unicodedata.normalize("NFKD", str(value or ""))
+    text = "".join(char for char in text if not unicodedata.combining(char))
+    return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+
+
+def mobile_app_device_id(service: Any, devices: Any) -> str | None:
+    """Dispositivo di un servizio mobile_app, senza usare il modello.
+
+    Il suffisso del servizio deriva dal nome dispositivo, mentre il
+    modello può essere identico su più telefoni di casa: usarlo come
+    chiave assegna il servizio al primo dispositivo incontrato. Qui
+    valgono solo nome scelto dall'utente e nome dispositivo, e solo
+    se il risultato è univoco.
+    """
+    name = str(service or "").strip().lower().removeprefix("notify.")
+    if not name.startswith("mobile_app_"):
+        return None
+    suffix = name[len("mobile_app_"):]
+    matches: set[str] = set()
+    for device in devices or []:
+        if isinstance(device, dict):
+            device_id = device.get("id")
+            candidates = (device.get("name_by_user"), device.get("name"))
+        else:
+            device_id = getattr(device, "id", None)
+            candidates = (
+                getattr(device, "name_by_user", None),
+                getattr(device, "name", None),
+            )
+        if device_id and any(_slug(candidate) == suffix for candidate in candidates):
+            matches.add(str(device_id))
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def person_user_id_for_phone(
+    display_name: Any, service: Any, people: dict[str, dict[str, Any]] | None
+) -> str | None:
+    """Fallback persona da nome telefono, solo con token esatto e univoco."""
+    name = str(service or "").strip().lower().removeprefix("notify.")
+    suffix = name.removeprefix("mobile_app_")
+    tokens = set(_slug(f"{display_name or ''} {suffix}").split("_"))
+    matches: set[str] = set()
+    for user_id, person in (people or {}).items():
+        first = _slug(str(person.get("name") or "").split()[0]) if person.get("name") else ""
+        if first and first in tokens:
+            matches.add(str(user_id))
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
 def normalize_recipient_users(value: Any) -> dict[str, list[str]]:
     """Associazioni gruppo/servizio -> user_id, salvate in Reminder Hub.
 
@@ -197,11 +248,18 @@ def normalize_recipient_visibility(value: Any) -> dict[str, bool]:
 
 
 def recipient_visible_in_creation(service: Any, overrides: Any = None) -> bool:
-    """Default: telefoni/gruppi visibili, servizi tecnici nascosti."""
+    """Default: telefoni/gruppi visibili, servizi tecnici nascosti.
+
+    Doorbell Companion registra un servizio mobile_app, ma non è un
+    telefono destinatario dei promemoria: nascosto di default, salvo
+    scelta esplicita in Gestione.
+    """
     name = str(service or "").strip().lower().removeprefix("notify.")
     stored = normalize_recipient_visibility(overrides)
     if name in stored:
         return stored[name]
+    if "doorbell_companion" in name:
+        return False
     return recipient_kind(name) != "other"
 
 

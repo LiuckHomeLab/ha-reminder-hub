@@ -20,6 +20,8 @@ recipient_kind = _mod.recipient_kind
 normalize_recipient_users = _mod.normalize_recipient_users
 normalize_recipient_visibility = _mod.normalize_recipient_visibility
 recipient_visible_in_creation = _mod.recipient_visible_in_creation
+mobile_app_device_id = _mod.mobile_app_device_id
+person_user_id_for_phone = _mod.person_user_id_for_phone
 effective_recipient_user_ids = _mod.effective_recipient_user_ids
 group_key, occurrence_id = _mod.group_key, _mod.occurrence_id
 recipient_label, reminder_times = _mod.recipient_label, _mod.reminder_times
@@ -197,6 +199,41 @@ def test_recipient_labels_readable():
     assert recipient_label("persistent_notification") == "Notifica persistente"
 
 
+def test_mobile_app_device_matching_never_uses_shared_model():
+    # Regressione reale: telefoni diversi, stesso modello. Il servizio
+    # con suffisso modello appartiene al dispositivo chiamato così,
+    # non al primo dispositivo con quel modello.
+    devices = [
+        {"id": "luca-device", "name": "telefono luca", "name_by_user": None,
+         "model": "23090RA98G"},
+        {"id": "giulia-device", "name": "23090RA98G",
+         "name_by_user": "Telefono Giulia", "model": "23090RA98G"},
+        {"id": "doorbell-device", "name": "Doorbell Companion Android abc123",
+         "name_by_user": None, "model": "23090RA98G"},
+    ]
+    assert mobile_app_device_id("mobile_app_telefono_luca", devices) == "luca-device"
+    assert mobile_app_device_id("mobile_app_23090ra98g", devices) == "giulia-device"
+    assert mobile_app_device_id(
+        "mobile_app_doorbell_companion_android_abc123", devices
+    ) == "doorbell-device"
+    # Solo modello in comune, nessun nome corrispondente: nessuna
+    # assegnazione indovinata.
+    assert mobile_app_device_id("mobile_app_altro", devices) is None
+    # Nome duplicato: ambiguo, nessuna assegnazione.
+    devices.append({"id": "altro", "name": "telefono luca", "name_by_user": None})
+    assert mobile_app_device_id("mobile_app_telefono_luca", devices) is None
+    people = {
+        "luca": {"name": "Luca Nance"},
+        "giulia": {"name": "Giulia Faccioli"},
+    }
+    assert person_user_id_for_phone(
+        "Telefono Giulia", "mobile_app_23090ra98g", people
+    ) == "giulia"
+    assert person_user_id_for_phone(
+        "Telefono Luca Giulia", "mobile_app_telefono", people
+    ) is None
+
+
 def test_recipient_kinds_and_associations():
     assert recipient_kind("mobile_app_telefono") == "phone"
     assert recipient_kind("famiglia") == "group"
@@ -214,6 +251,9 @@ def test_recipient_visible_in_creation_defaults_and_overrides():
     assert recipient_visible_in_creation("famiglia") is True
     assert recipient_visible_in_creation("persistent_notification") is False
     assert recipient_visible_in_creation("notify") is False
+    doorbell = "mobile_app_doorbell_companion_android_abc123"
+    assert recipient_visible_in_creation(doorbell) is False
+    assert recipient_visible_in_creation(doorbell, {doorbell: True}) is True
     overrides = {"famiglia": False, "persistent_notification": True, "x": "yes"}
     assert normalize_recipient_visibility(overrides) == {
         "famiglia": False, "persistent_notification": True,

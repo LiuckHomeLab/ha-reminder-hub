@@ -50,10 +50,12 @@ from .reminders import (
     next_occurrence,
     effective_recipient_user_ids,
     is_recipient,
+    mobile_app_device_id,
     normalize_recipient_users,
     normalize_recipient_visibility,
     recipient_visible_in_creation,
     normalize_reminder,
+    person_user_id_for_phone,
     recipient_kind,
     recipient_label,
     reminder_times,
@@ -208,26 +210,27 @@ class ReminderHubManager:
         return people
 
     def _device_maps(self):
-        """Mappe dispositivo per riconoscere telefono -> persona."""
+        """Mappe dispositivo per riconoscere telefono -> persona.
+
+        Il modello non è una chiave: telefoni diversi possono avere lo
+        stesso modello e il servizio mobile_app di uno finirebbe
+        assegnato all'altro. Il matching per nome univoco sta in
+        ``mobile_app_device_id``.
+        """
         devices: dict[str, Any] = {}
-        slug_to_device: dict[str, str] = {}
         entity_device: dict[str, str] = {}
         try:
             from homeassistant.helpers import device_registry as dr
             from homeassistant.helpers import entity_registry as er
-            from homeassistant.util import slugify
 
             for device in dr.async_get(self.hass).devices.values():
                 devices[device.id] = device
-                for candidate in (device.name_by_user, device.name, device.model):
-                    if candidate:
-                        slug_to_device.setdefault(slugify(str(candidate)), device.id)
             for entry in er.async_get(self.hass).entities.values():
                 if entry.device_id:
                     entity_device[entry.entity_id] = entry.device_id
         except Exception:  # noqa: BLE001 - riconoscimento best effort
             _LOGGER.debug("Registri dispositivi non disponibili", exc_info=True)
-        return devices, slug_to_device, entity_device
+        return devices, entity_device
 
     async def _recipient_catalog(
         self, data: dict[str, Any]
@@ -239,7 +242,7 @@ class ReminderHubManager:
         associate in Reminder Hub (``recipient_users`` nello store).
         """
         people = await self._people()
-        devices, slug_to_device, entity_device = self._device_maps()
+        devices, entity_device = self._device_maps()
         # device_id -> user_id dai tracker della persona.
         device_user: dict[str, str] = {}
         for user_id, person in people.items():
@@ -262,8 +265,7 @@ class ReminderHubManager:
             display = None
             user_ids: list[str] = []
             if kind == "phone":
-                suffix = service[len("mobile_app_"):]
-                device_id = slug_to_device.get(suffix)
+                device_id = mobile_app_device_id(service, devices.values())
                 device = devices.get(device_id) if device_id else None
                 if device is not None:
                     display = (device.name_by_user or device.name or "").strip() or None
@@ -271,13 +273,11 @@ class ReminderHubManager:
                     if user_id:
                         user_ids = [user_id]
                 if not user_ids:
-                    # Fallback: nome persona contenuto in nome telefono/servizio.
-                    haystack = f"{display or ''} {suffix.replace('_', ' ')}".lower()
-                    for user_id, person in people.items():
-                        first = str(person.get("name") or "").split()[0].lower() if person.get("name") else ""
-                        if first and first in haystack:
-                            user_ids = [user_id]
-                            break
+                    # Fallback: primo nome persona come token esatto e
+                    # univoco in nome telefono/servizio.
+                    user_id = person_user_id_for_phone(display, service, people)
+                    if user_id:
+                        user_ids = [user_id]
             else:
                 user_ids = [u for u in stored.get(service, []) if u in people]
             catalog.append({
