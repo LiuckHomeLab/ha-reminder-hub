@@ -47,6 +47,7 @@ from .reminders import (
     can_edit,
     can_manage_view,
     group_key,
+    known_notify_groups,
     next_occurrence,
     effective_recipient_user_ids,
     is_recipient,
@@ -232,13 +233,38 @@ class ReminderHubManager:
             _LOGGER.debug("Registri dispositivi non disponibili", exc_info=True)
         return devices, entity_device
 
+    def _configured_notify_groups(self) -> dict[str, list[str]]:
+        """Gruppi notify già configurati in HA, se schema noto presente.
+
+        Lettura in-process delle sole chiavi ``notify_group_*`` delle
+        opzioni config entry: nessuna dipendenza da una specifica
+        integrazione e nessuna scrittura. Se nessuno espone quello
+        schema, il catalogo usa l'associazione manuale.
+        """
+        keys = (
+            "notify_group_enabled",
+            "notify_group_name",
+            "notify_group_services",
+        )
+        try:
+            entries = self.hass.config_entries.async_entries()
+        except Exception:  # noqa: BLE001 - lettore opzionale
+            return {}
+        minimal = []
+        for entry in entries or []:
+            options = getattr(entry, "options", None)
+            if isinstance(options, dict) and any(key in options for key in keys):
+                minimal.append({"options": {key: options.get(key) for key in keys}})
+        return known_notify_groups(minimal)
+
     async def _recipient_catalog(
         self, data: dict[str, Any]
     ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
         """Catalogo destinatari con persone effettive.
 
         Telefono: persona automatica da dispositivo/tracker, nessuna
-        associazione manuale. Gruppo/servizio avanzato: persone
+        associazione manuale. Gruppo già configurato in HA con schema
+        noto: membri letti dai servizi destinatari. Altrimenti persone
         associate in Reminder Hub (``recipient_users`` nello store).
         """
         people = await self._people()
@@ -251,11 +277,14 @@ class ReminderHubManager:
                 if device_id:
                     device_user.setdefault(device_id, user_id)
         stored = normalize_recipient_users(data.get("recipient_users"))
+        configured_groups = self._configured_notify_groups()
         visibility = normalize_recipient_visibility(data.get("recipient_visibility"))
         services = self.hass.services.async_services().get("notify", {})
         # Servizi salvati nei promemoria/associazioni ma temporaneamente
         # assenti restano nel catalogo, così permessi e UI non li perdono.
-        service_names = set(services.keys()) | set(stored.keys())
+        service_names = set(services.keys()) | set(stored.keys()) | set(configured_groups)
+        for targets in configured_groups.values():
+            service_names.update(targets)
         for reminder in data["reminders"].values():
             service_names.update(reminder.get("recipients") or [])
         catalog: list[dict[str, Any]] = []
@@ -278,14 +307,19 @@ class ReminderHubManager:
                     user_id = person_user_id_for_phone(display, service, people)
                     if user_id:
                         user_ids = [user_id]
-            else:
+            elif service not in configured_groups:
                 user_ids = [u for u in stored.get(service, []) if u in people]
             catalog.append({
                 "id": service,
                 "name": recipient_label(service, display),
                 "service": f"notify.{service}",
                 "kind": kind,
-                "automatic": kind == "phone",
+                "automatic": kind == "phone" or service in configured_groups,
+                "member_source": (
+                    "configured" if service in configured_groups
+                    else "automatic" if kind == "phone"
+                    else "manual"
+                ),
                 "visible_in_creation": recipient_visible_in_creation(service, visibility),
                 "available": service in services,
                 "device_id": device_id,
@@ -295,11 +329,35 @@ class ReminderHubManager:
                     for u in user_ids if u in people
                 ],
             })
+        catalog_by_id = {item["id"]: item for item in catalog}
+
+        def resolve(service: str, visiting: frozenset[str]) -> list[str]:
+            if service in visiting:
+                return []
+            targets = configured_groups.get(service)
+            if targets is None:
+                return list(catalog_by_id.get(service, {}).get("user_ids") or [])
+            resolved: list[str] = []
+            for target in targets:
+                for user_id in resolve(target, visiting | {service}):
+                    if user_id in people and user_id not in resolved:
+                        resolved.append(user_id)
+            return resolved
+
+        for service in configured_groups:
+            entry = catalog_by_id.get(service)
+            if entry is None:
+                continue
+            entry["user_ids"] = resolve(service, frozenset())
+            entry["people"] = [
+                {"id": u, "name": people[u]["name"]}
+                for u in entry["user_ids"] if u in people
+            ]
         catalog.sort(key=lambda item: (
             {"phone": 0, "group": 1, "other": 2}.get(item["kind"], 3),
             item["name"].lower(), item["id"],
         ))
-        return catalog, {item["id"]: item for item in catalog}, people
+        return catalog, catalog_by_id, people
 
     async def async_list(self, user_id: str | None, is_admin: bool) -> dict[str, Any]:
         async with self._lock:

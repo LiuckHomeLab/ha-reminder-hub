@@ -211,6 +211,46 @@ def person_user_id_for_phone(
     return next(iter(matches)) if len(matches) == 1 else None
 
 
+def known_notify_groups(entries: Any) -> dict[str, list[str]]:
+    """Gruppi notify già configurati, letti da schema noto e opzionale.
+
+    Riconosce solo le chiavi esplicite ``notify_group_enabled``,
+    ``notify_group_name`` e ``notify_group_services`` nelle opzioni di
+    un config entry, qualunque integrazione le esponga. Nessuna
+    dipendenza da una specifica integrazione: se lo schema non c'è,
+    resta l'associazione manuale in Reminder Hub.
+    """
+    groups: dict[str, list[str]] = {}
+    for entry in entries or []:
+        options = entry.get("options") if isinstance(entry, dict) else getattr(entry, "options", None)
+        if not isinstance(options, dict):
+            continue
+        if not options.get("notify_group_enabled"):
+            continue
+        name = str(options.get("notify_group_name") or "").strip().lower()
+        name = name.removeprefix("notify.")
+        if not _SERVICE_RE.match(name) or recipient_kind(name) != "group":
+            continue
+        raw_targets = options.get("notify_group_services")
+        if isinstance(raw_targets, str):
+            raw_targets = [raw_targets]
+        if not isinstance(raw_targets, (list, tuple)):
+            continue
+        targets: list[str] = []
+        for raw in raw_targets:
+            target = str(raw or "").strip().lower().removeprefix("notify.")
+            if (
+                _SERVICE_RE.match(target)
+                and target != name
+                and target not in SYSTEM_NOTIFY_SERVICES
+                and target not in targets
+            ):
+                targets.append(target)
+        if targets:
+            groups[name] = targets
+    return groups
+
+
 def normalize_recipient_users(value: Any) -> dict[str, list[str]]:
     """Associazioni gruppo/servizio -> user_id, salvate in Reminder Hub.
 

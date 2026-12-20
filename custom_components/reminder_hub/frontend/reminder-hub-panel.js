@@ -1,4 +1,4 @@
-// Reminder Hub Panel v0.1.10
+// Reminder Hub Panel v0.1.11
 // Editor in modale, destinatari a tendina con nomi leggibili, più orari
 // nello stesso promemoria con conferma separata per occorrenza.
 // Oggi/Prossimi/Fatti solo destinatario; Gestione ⚙️ separata.
@@ -86,7 +86,7 @@ class ReminderHubPanel extends HTMLElement {
       ? {id:item,name:recipientFallbackName(item),service:`notify.${item}`,kind:item.startsWith("mobile_app_")?"phone":"group",people:[],user_ids:[]}
       : {id:item.id,name:item.name||recipientFallbackName(item.id),service:item.service||`notify.${item.id}`,
          kind:item.kind||(item.id.startsWith("mobile_app_")?"phone":"group"),
-         people:item.people||[],user_ids:item.user_ids||[],automatic:Boolean(item.automatic),available:item.available!==false,
+         people:item.people||[],user_ids:item.user_ids||[],automatic:Boolean(item.automatic),member_source:item.member_source||"manual",available:item.available!==false,
          visible_in_creation:item.visible_in_creation!==undefined?Boolean(item.visible_in_creation):item.kind!=="other"});
     // Destinatari già salvati ma servizio temporaneamente assente: restano visibili.
     for(const id of this._edit?.recipients||[]){
@@ -121,9 +121,11 @@ class ReminderHubPanel extends HTMLElement {
         ? "Persona riconosciuta automaticamente dal telefono."
         : "Persona non riconosciuta: collega il telefono alla persona in Home Assistant.";
     } else if(option.kind==="group"){
-      note=selected.size
-        ? "Persone associate in Reminder Hub."
-        : "⚠️ Associa le persone: finché è vuoto, nessuno lo vede in Oggi né può confermarlo.";
+      note=option.member_source==="configured"
+        ? "Membri letti dalla configurazione del gruppo già presente in Home Assistant."
+        : selected.size
+          ? "Persone associate in Reminder Hub."
+          : "⚠️ Associa le persone: finché è vuoto, nessuno lo vede in Oggi né può confermarlo.";
     } else {
       note=selected.size
         ? "Servizio avanzato con persone associate."
@@ -133,7 +135,13 @@ class ReminderHubPanel extends HTMLElement {
       <div class="small">Compare nella tendina destinatari del nuovo promemoria.</div></div>
       <button class="toggle ${option.visible_in_creation?"on":""}" data-act="recipient-visibility" data-service="${esc(option.id)}"
         aria-pressed="${Boolean(option.visible_in_creation)}" aria-label="Visibile in creazione ${esc(option.name)}" ${canManage?"":"disabled"}></button></div>`;
-    if(option.kind!=="phone" && canManage){
+    if(option.kind!=="phone" && option.member_source==="configured"){
+      controls=`<div class="members-box">
+        <div class="members-title">${option.kind==="group"?"Membri del gruppo":"Persone associate"}</div>
+        <div class="people-picker">${this._peopleChips(option.people)}</div>
+        <div class="small">Per cambiarli, modifica il gruppo dove è configurato: qui si aggiornano da soli.</div>
+      </div>`;
+    } else if(option.kind!=="phone" && canManage){
       const heading=option.kind==="group"?"Membri del gruppo":"Persone associate";
       controls=`<div class="members-box">
         <div class="members-title">${heading}</div>
@@ -551,5 +559,5 @@ class ReminderHubPanel extends HTMLElement {
     }catch(e){ this._error=e?.message||String(e); this._render(); }
   }
 }
-const PANEL_TAG = "reminder-hub-panel-0-1-10";
+const PANEL_TAG = "reminder-hub-panel-0-1-11";
 if (!customElements.get(PANEL_TAG)) customElements.define(PANEL_TAG, ReminderHubPanel);

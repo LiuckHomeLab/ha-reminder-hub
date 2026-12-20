@@ -244,6 +244,22 @@ def test_recipient_catalog_group_visibility_and_confirm_only_recipient():
         hass = FakeHass()
         hass.auth = Auth()
         hass.states = States()
+
+        class Entry:
+            options = {
+                "notify_group_enabled": True,
+                "notify_group_name": "famiglia",
+                "notify_group_services": [
+                    "mobile_app_telefono_luca",
+                    "mobile_app_telefono_giulia",
+                ],
+            }
+
+        class ConfigEntries:
+            def async_entries(self):
+                return [Entry()]
+
+        hass.config_entries = ConfigEntries()
         hass.services.available.update({
             "mobile_app_telefono_luca", "mobile_app_telefono_giulia",
             "famiglia", "persistent_notification",
@@ -277,6 +293,9 @@ def test_recipient_catalog_group_visibility_and_confirm_only_recipient():
         assert catalog["mobile_app_telefono_giulia"]["user_ids"] == ["giulia"]
         assert catalog["mobile_app_telefono_giulia"]["visible_in_creation"] is True
         assert catalog["famiglia"]["visible_in_creation"] is True
+        # Membri Famiglia letti dalla configurazione esistente.
+        assert catalog["famiglia"]["user_ids"] == ["luca", "giulia"]
+        assert catalog["famiglia"]["member_source"] == "configured"
         assert catalog["persistent_notification"]["visible_in_creation"] is False
         try:
             await manager.async_done(occ["occurrence_id"], "luca", True)

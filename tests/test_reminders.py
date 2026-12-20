@@ -21,6 +21,7 @@ normalize_recipient_users = _mod.normalize_recipient_users
 normalize_recipient_visibility = _mod.normalize_recipient_visibility
 recipient_visible_in_creation = _mod.recipient_visible_in_creation
 mobile_app_device_id = _mod.mobile_app_device_id
+known_notify_groups = _mod.known_notify_groups
 person_user_id_for_phone = _mod.person_user_id_for_phone
 effective_recipient_user_ids = _mod.effective_recipient_user_ids
 group_key, occurrence_id = _mod.group_key, _mod.occurrence_id
@@ -232,6 +233,31 @@ def test_mobile_app_device_matching_never_uses_shared_model():
     assert person_user_id_for_phone(
         "Telefono Luca Giulia", "mobile_app_telefono", people
     ) is None
+
+
+def test_known_notify_groups_optional_schema():
+    entries = [
+        {"options": {
+            "notify_group_enabled": True,
+            "notify_group_name": "famiglia",
+            "notify_group_services": [
+                "notify.mobile_app_telefono_luca",
+                "mobile_app_23090ra98g",
+                "mobile_app_telefono_luca",
+            ],
+            "unrelated_secret": "non letto",
+        }},
+        {"options": {
+            "notify_group_enabled": False,
+            "notify_group_name": "spento",
+            "notify_group_services": ["mobile_app_telefono_luca"],
+        }},
+        {"options": {"something_else": True}},
+    ]
+    assert known_notify_groups(entries) == {
+        "famiglia": ["mobile_app_telefono_luca", "mobile_app_23090ra98g"]
+    }
+    assert known_notify_groups([]) == {}
 
 
 def test_recipient_kinds_and_associations():

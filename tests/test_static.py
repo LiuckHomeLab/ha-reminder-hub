@@ -130,6 +130,8 @@ def test_personal_views_management_and_recipient_visibility():
     assert "Altri servizi non personali" in panel
     assert "Visibile in creazione" in panel
     assert "Membri del gruppo" in panel
+    assert "Membri letti dalla configurazione del gruppo" in panel
+    assert 'member_source==="configured"' in panel
     assert "Tocca i nomi per aggiungerli o rimuoverli" in panel
     assert panel.index("${controls}") < panel.index("${visibilityControl}")
     assert "o.visible_in_creation||recip.has(o.id)" in panel
