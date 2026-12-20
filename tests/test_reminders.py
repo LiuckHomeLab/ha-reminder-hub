@@ -31,6 +31,12 @@ recipient_label, reminder_times = _mod.recipient_label, _mod.reminder_times
 next_occurrence, occurrences_between = _mod.next_occurrence, _mod.occurrences_between
 normalize_recipients, normalize_reminder = _mod.normalize_recipients, _mod.normalize_reminder
 notify_retry_delay_seconds = _mod.notify_retry_delay_seconds
+snooze_until_for = _mod.snooze_until_for
+parse_pause_until = _mod.parse_pause_until
+is_paused, pause_suppresses = _mod.is_paused, _mod.pause_suppresses
+effective_next_occurrence = _mod.effective_next_occurrence
+first_unresolved_occurrence = _mod.first_unresolved_occurrence
+future_skipped_occurrence = _mod.future_skipped_occurrence
 
 TZ = timezone.utc
 
@@ -298,3 +304,94 @@ def test_recipient_visible_in_creation_defaults_and_overrides():
     }
     assert recipient_visible_in_creation("famiglia", overrides) is False
     assert recipient_visible_in_creation("persistent_notification", overrides) is True
+
+
+def test_snooze_choices():
+    now = datetime(2026, 12, 20, 21, 38, tzinfo=TZ)
+    scheduled = datetime(2026, 12, 20, 18, 30, tzinfo=TZ)
+    assert snooze_until_for("10m", scheduled, now) == datetime(2026, 12, 20, 21, 48, tzinfo=TZ)
+    assert snooze_until_for("1h", scheduled, now) == datetime(2026, 12, 20, 22, 38, tzinfo=TZ)
+    # Domani stessa ora dell'occorrenza.
+    assert snooze_until_for("tomorrow", scheduled, now) == datetime(2026, 12, 21, 18, 30, tzinfo=TZ)
+    try:
+        snooze_until_for("bogus", scheduled, now)
+        raise AssertionError("scelta invalida doveva fallire")
+    except ReminderError:
+        pass
+
+
+def test_pause_dates_and_suppression():
+    from datetime import date
+    today = date(2026, 12, 20)
+    assert parse_pause_until("2026-12-27", today) == date(2026, 12, 27)
+    for bad in ("2026-12-19", "2028-01-01", "", None):
+        try:
+            parse_pause_until(bad, today)
+            raise AssertionError(f"pausa invalida doveva fallire: {bad}")
+        except ReminderError:
+            pass
+    r = make(times=["07:00", "18:30"])
+    r.update({"paused_until": "2026-12-27", "paused_by": "giulia",
+              "paused_at": "2026-12-20T21:40:00+00:00",
+              "pause_resumed_at": None})
+    assert is_paused(r, date(2026, 12, 27))  # data inclusa
+    assert not is_paused(r, date(2026, 12, 28))  # ripresa giorno dopo
+    assert pause_suppresses(r, datetime(2026, 12, 27, 18, 30, tzinfo=TZ))
+    assert not pause_suppresses(r, datetime(2026, 12, 28, 7, 0, tzinfo=TZ))
+    nxt = effective_next_occurrence(r, datetime(2026, 12, 20, 21, 38, tzinfo=TZ), {})
+    assert nxt == datetime(2026, 12, 28, 7, 0, tzinfo=TZ)
+    # Ripresa manuale: soppresse solo le occorrenze prima della ripresa.
+    r["pause_resumed_at"] = "2026-12-22T10:00:00+00:00"
+    assert not is_paused(r, date(2026, 12, 22))
+    assert pause_suppresses(r, datetime(2026, 12, 22, 7, 0, tzinfo=TZ))
+    assert not pause_suppresses(r, datetime(2026, 12, 22, 18, 30, tzinfo=TZ))
+
+
+def test_first_unresolved_and_effective_next_skip():
+    r = make(times=["07:00", "18:30"])
+    now = datetime(2026, 12, 20, 21, 38, tzinfo=TZ)
+    # Da fare presente: è lei il bersaglio, anche se rimandata.
+    open_occ = {"occurrence_id": "o1", "reminder_id": r["reminder_id"],
+                "scheduled_at": "2026-12-20T18:30:00+00:00",
+                "status": "snoozed"}
+    target = first_unresolved_occurrence(r, now, {"o1": open_occ})
+    assert target["occurrence_id"] == "o1" and target["is_open"]
+    # Nessuna da fare: prossima futura.
+    target = first_unresolved_occurrence(r, now, {})
+    assert target["scheduled_at"] == datetime(2026, 12, 21, 7, 0, tzinfo=TZ)
+    assert not target["is_open"]
+    # Prossima già saltata: niente secondo salto, next salta oltre.
+    skipped_id = target["occurrence_id"]
+    records = {skipped_id: {
+        "occurrence_id": skipped_id, "reminder_id": r["reminder_id"],
+        "scheduled_at": "2026-12-21T07:00:00+00:00", "status": "skipped",
+        "resolved_by": "giulia",
+    }}
+    assert future_skipped_occurrence(r, now, records)["occurrence_id"] == skipped_id
+    assert first_unresolved_occurrence(r, now, records) is None
+    assert effective_next_occurrence(r, now, records) == datetime(
+        2026, 12, 21, 18, 30, tzinfo=TZ)
+    # Una tantum e pausa: nessun bersaglio.
+    once = make(recurrence="once", once_date="2026-12-25")
+    assert first_unresolved_occurrence(once, now, {}) is None
+    r["paused_until"] = "2026-12-27"
+    assert first_unresolved_occurrence(r, now, {}) is None
+
+
+def test_normalize_drops_snooze_minutes_and_preserves_pause():
+    existing = make()
+    existing.update({"paused_until": "2026-12-27", "paused_by": "giulia",
+                     "paused_at": "2026-12-20T21:40:00+00:00",
+                     "pause_resumed_at": None, "snooze_minutes": 45})
+    edited = normalize_reminder(
+        {"title": "Test", "time": "20:00", "recurrence": "daily",
+         "snooze_minutes": 15, "paused_until": "2027-01-01"},
+        user_id="owner", existing=existing,
+        now_iso="2026-12-21T08:00:00",
+    )
+    assert "snooze_minutes" not in edited  # editor senza minuti
+    # La pausa si conserva in modifica e non si imposta dal payload.
+    assert edited["paused_until"] == "2026-12-27"
+    assert edited["paused_by"] == "giulia"
+    fresh = make(snooze_minutes=15, paused_until="2026-12-27")
+    assert "snooze_minutes" not in fresh and fresh["paused_until"] is None

@@ -1,7 +1,9 @@
-// Reminder Hub Panel v0.1.12
+// Reminder Hub Panel v0.1.13
 // Editor in modale, destinatari a tendina con nomi leggibili, più orari
 // nello stesso promemoria con conferma separata per occorrenza.
 // Oggi/Prossimi/Fatti solo destinatario; Gestione ⚙️ separata.
+// Rimanda 10 min/1 ora/domani, Salta prossima, Pausa per un periodo:
+// azioni del destinatario in Oggi/Prossimi, sola lettura in Gestione.
 // Telefoni: persona automatica. Gruppi: persone associate qui.
 const ICONS = ["🔔","💊","☀️","💧","🐱","🐶","🗑️","🧺","🛒","📅","🏠","🚗","🌱","💡","📞","✉️","🎂","🏋️","📚","🧹"];
 const DAYS = ["L","M","M","G","V","S","D"];
@@ -19,7 +21,73 @@ const fmtWhen = (iso) => {
   const time = d.toLocaleTimeString("it-IT",{hour:"2-digit",minute:"2-digit"});
   if (sameDay) return `oggi ${time}`;
   if (d.toDateString() === tomorrow.toDateString()) return `domani ${time}`;
-  return `${d.toLocaleDateString("it-IT",{day:"numeric",month:"short"})} ${time}`;
+  return `${d.toLocaleDateString("it-IT",{weekday:"short",day:"numeric",month:"short"})} ${time}`;
+};
+const fmtDay = (isoDate) => {
+  if (!isoDate) return "—";
+  const d = new Date(`${String(isoDate).slice(0,10)}T12:00:00`);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return "oggi";
+  const tomorrow = new Date(now); tomorrow.setDate(now.getDate()+1);
+  if (d.toDateString() === tomorrow.toDateString()) return "domani";
+  return d.toLocaleDateString("it-IT",{weekday:"short",day:"numeric",month:"short"});
+};
+const isoDateOf = (d) => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+// Prossima occorrenza dopo `after` (specchio della logica server, solo
+// per anteprime: conferma pausa/salta mostra date già calcolate).
+const nextOccurrenceAfter = (r, after) => {
+  if (!r || r.enabled === false) return null;
+  const times = reminderTimes(r);
+  const matches = (day) => {
+    const iso = isoDateOf(day);
+    if (r.start_date && iso < r.start_date) return false;
+    if (r.end_date && iso > r.end_date) return false;
+    const dow = (day.getDay()+6)%7; // lunedì=0 come lato server
+    switch (r.recurrence) {
+      case "once": return r.once_date === iso;
+      case "daily": return true;
+      case "weekdays": case "weekly": return (r.days||[]).includes(dow);
+      case "monthly": {
+        const last = new Date(day.getFullYear(), day.getMonth()+1, 0).getDate();
+        return day.getDate() === Math.min(Number(r.month_day||1), last);
+      }
+      case "month_end": {
+        const last = new Date(day.getFullYear(), day.getMonth()+1, 0).getDate();
+        return day.getDate() > last - Number(r.last_days||3);
+      }
+      case "interval": {
+        if (!r.start_date) return true;
+        const start = new Date(`${r.start_date}T12:00:00`);
+        const diff = Math.round((new Date(iso+"T12:00:00") - start)/86400000);
+        return diff >= 0 && diff % Number(r.interval_days||2) === 0;
+      }
+      default: return false;
+    }
+  };
+  for (let offset = -1; offset <= 400; offset++) {
+    const day = new Date(after); day.setDate(after.getDate()+offset);
+    if (!matches(day)) continue;
+    for (const hhmm of times) {
+      const [h,m] = hhmm.split(":").map(Number);
+      const when = new Date(day); when.setHours(h,m,0,0);
+      if (when > after) return when;
+    }
+  }
+  return null;
+};
+const pauseResumeAt = (r, untilIso) => {
+  if (!untilIso) return null;
+  const end = new Date(`${String(untilIso).slice(0,10)}T23:59:59`);
+  return nextOccurrenceAfter(r, end);
+};
+const snoozeWhen = (choice, occ, now = new Date()) => {
+  if (choice === "10m") return new Date(now.getTime()+10*60000);
+  if (choice === "1h") return new Date(now.getTime()+60*60000);
+  const scheduled = new Date(occ?.scheduled_at || now);
+  const base = scheduled > now ? scheduled : now;
+  const when = new Date(base); when.setDate(base.getDate()+1);
+  when.setHours(scheduled.getHours(), scheduled.getMinutes(), 0, 0);
+  return when;
 };
 const reminderTimes = (r) => {
   const raw = Array.isArray(r?.times) && r.times.length ? r.times : [r?.time || "09:00"];
@@ -50,15 +118,18 @@ class ReminderHubPanel extends HTMLElement {
     super(); this.attachShadow({mode:"open"});
     this._tab="today"; this._view="monitor"; this._manageTab="reminders";
     this._data=null; this._edit=null; this._error="";
+    this._sheet=null; this._toast=null; this._toastTimer=null;
     this._recipientsOpen=false; this._focusEditor=false;
     this._onKeydown=(ev)=>{
-      if(ev.key!=="Escape" || !this._edit) return;
+      if(ev.key!=="Escape") return;
+      if(this._sheet){ this._sheet=null; this._error=""; this._render(); return; }
+      if(!this._edit) return;
       if(this._recipientsOpen){ this._syncDraft(); this._recipientsOpen=false; this._render(); }
       else { this._edit=null; this._error=""; this._render(); }
     };
   }
   connectedCallback(){ document.addEventListener("keydown",this._onKeydown); }
-  disconnectedCallback(){ document.removeEventListener("keydown",this._onKeydown); }
+  disconnectedCallback(){ document.removeEventListener("keydown",this._onKeydown); if(this._toastTimer) clearTimeout(this._toastTimer); }
   set hass(hass){ this._hass=hass; this._syncMenu(); if(!this._data) this._load(); }
   set panel(panel){ this._panel=panel; }
   set narrow(narrow){ this._narrow=narrow; this._syncMenu(); }
@@ -114,7 +185,7 @@ class ReminderHubPanel extends HTMLElement {
     return {title:"",message:"",icon:"🔔",enabled:true,time:"09:00",times:["09:00"],recurrence:"daily",days:[0,1,2,3,4,5,6],
       once_date:new Date().toISOString().slice(0,10),auto_delete:"none",month_day:1,last_days:3,interval_days:2,
       start_date:"",end_date:"",recipients:[],visibility:"all",require_confirmation:true,
-      allow_snooze:true,snooze_minutes:60,insist_enabled:false,insist_every_minutes:30,insist_max:3};
+      allow_snooze:true,insist_enabled:false,insist_every_minutes:30,insist_max:3};
   }
   _recipientNames(r){
     const options=new Map(this._recipientOptions().map(o=>[o.id,o.name]));
@@ -204,24 +275,48 @@ class ReminderHubPanel extends HTMLElement {
           : !(r.recipient_people||[]).length
             ? "⚠️ nessuna persona associata ai destinatari"
             : "";
-        return `<div class="item"><div class="icon">${esc(r.icon)}</div><div class="grow">
+        const pauseChip=r.is_paused
+          ? `<div class="occ-row"><span class="state paused-s">⏸ In pausa fino a ${fmtDay(r.paused_until)}${r.paused_by_name?` · da ${esc(r.paused_by_name)}`:""}</span></div>` : "";
+        const skipChip=!r.is_paused&&r.skipped_next
+          ? `<div class="occ-row"><span class="state skipped-s">⏭ Saltata · ${fmtWhen(r.skipped_next.scheduled_at)}${r.skipped_next.by_name?` · da ${esc(r.skipped_next.by_name)}`:""}</span></div>` : "";
+        const manageState=r.is_paused
+          ? `<span class="state paused-s">Riprende ${r.resume_at?fmtDay(r.resume_at):"—"}</span>`
+          : `<span class="state later">${r.enabled?fmtWhen(r.next_at):"Disattivo"}</span>`;
+        return `<div class="item${r.is_paused?" paused":""}"><div class="icon">${esc(r.icon)}</div><div class="grow">
           <div class="title">${esc(r.title)}</div>
           <div class="small">${recurrenceLabel(r)} · ${reminderTimes(r).map(esc).join(" · ")} · ${vis}</div>
           <div class="small">Destinatari: ${names.length?names.map(esc).join(", "):"nessuno"}${warn?` · ${warn}`:""}</div>
           <div class="occ-row">${this._peopleChips(r.recipient_people)}</div>
+          ${pauseChip}${skipChip}
         </div>
-        <span class="state later">${r.enabled?fmtWhen(r.next_at):"Disattivo"}</span>
+        ${manageState}
         ${r.can_edit?`<button class="ghost" data-act="edit" data-id="${r.reminder_id}">Modifica</button>`:""}
         ${r.can_delete?`<button class="danger" data-act="delete" data-id="${r.reminder_id}">Elimina</button>`:""}
         </div>`;
       }).join(""):`<p class="muted">Nessun promemoria da gestire.</p>`;
     } else if(this._tab==="done"){
-      const hist=(data?.history||[]).filter(h=>["done","skipped","auto_deleted_after_send","auto_deleted_after_done"].includes(h.event));
-      listHtml = hist.length ? hist.map(h=>`<div class="item"><div class="icon">✓</div><div class="grow"><div class="title">${esc(h.title)}</div><div class="small">${esc(h.event)} · ${fmtWhen(h.at)}</div></div></div>`).join("")
+      const hist=(data?.history||[]).filter(h=>["done","skipped","snoozed","paused","resumed","auto_deleted_after_send","auto_deleted_after_done"].includes(h.event));
+      const histRow=(h)=>{
+        const by=h.by_name?` · da ${esc(h.by_name)}`:"";
+        const rows={
+          done:["✓",`Fatto ${fmtWhen(h.scheduled_at||h.at)}${by}`],
+          skipped:["⏭",`Saltata ${fmtWhen(h.scheduled_at)}${by} · ${fmtWhen(h.at)}`],
+          snoozed:["⏰",`Rimandato a ${fmtWhen(h.snooze_until)}${by} · ${fmtWhen(h.at)}`],
+          paused:["⏸",`In pausa fino a ${fmtDay(h.paused_until)}${by} · ${fmtWhen(h.at)}`],
+          resumed:["▶",`Ripreso${by} · ${fmtWhen(h.at)}`],
+          auto_deleted_after_send:["✓",`Inviato ed eliminato · ${fmtWhen(h.at)}`],
+          auto_deleted_after_done:["✓",`Fatto ed eliminato${by} · ${fmtWhen(h.at)}`],
+        };
+        const [icon,text]=rows[h.event]||["✓",fmtWhen(h.at)];
+        return `<div class="item"><div class="icon">${icon}</div><div class="grow"><div class="title">${esc(h.title)}</div><div class="small">${text}</div></div></div>`;
+      };
+      listHtml = hist.length ? hist.map(histRow).join("")
         : `<p class="muted">Nessun promemoria fatto.</p>`;
     } else {
       const items = personal.filter(r=>{
         if(this._tab==="upcoming") return r.enabled;
+        // In pausa: fuori da Oggi, visibile in Prossimi.
+        if(r.is_paused) return false;
         return r.enabled && (open.some(o=>o.reminder_id===r.reminder_id) || (r.next_at && new Date(r.next_at).toDateString()===today) || doneToday.some(o=>o.reminder_id===r.reminder_id));
       });
       listHtml = items.length ? items.map(r=>{
@@ -229,19 +324,39 @@ class ReminderHubPanel extends HTMLElement {
           .sort((a,b)=>String(a.scheduled_at).localeCompare(String(b.scheduled_at)));
         const dones=doneToday.filter(o=>o.reminder_id===r.reminder_id)
           .sort((a,b)=>String(a.scheduled_at).localeCompare(String(b.scheduled_at)));
+        if(r.is_paused){
+          return `<div class="item paused"><div class="icon">${esc(r.icon)}</div><div class="grow">
+            <div class="title">${esc(r.title)}</div>
+            <div class="small">${recurrenceLabel(r)} · ${reminderTimes(r).map(esc).join(" · ")}</div>
+            <div class="occ-row"><span class="state paused-s">⏸ In pausa fino a ${fmtDay(r.paused_until)}${r.paused_by_name?` · da ${esc(r.paused_by_name)}`:""}</span></div>
+            <div class="occ-row"><span class="state later">Riprende ${r.resume_at?fmtWhen(r.resume_at):"—"}</span></div>
+            ${r.can_confirm?`<div class="actions"><button class="main" data-act="resume" data-id="${r.reminder_id}">▶ Riprendi ora</button><button class="main ghost" data-act="pause-open" data-id="${r.reminder_id}">Cambia periodo</button></div>`:""}
+          </div><span class="state paused-s">⏸ Pausa</span></div>`;
+        }
         const state = occs.length ? `<span class="state due">${occs.length} da fare</span>`
-          : dones.length ? `<span class="state done">✓ Fatto</span>`
+          : dones.length && this._tab==="today" ? `<span class="state done">✓ Fatto</span>`
           : `<span class="state later">${r.enabled?fmtWhen(r.next_at):"Disattivo"}</span>`;
         const occRows = occs.map(occ=>`<div class="occ-row">
-            <span class="state due">${occ.status==="snoozed"?"Rimandato":"Da fare"} · ${fmtWhen(occ.scheduled_at)}</span>
-            ${r.can_confirm?`<span class="occ-actions"><button data-act="done" data-id="${occ.occurrence_id}">Fatto</button>${r.allow_snooze?`<button class="ghost" data-act="snooze" data-id="${occ.occurrence_id}">Rimanda</button>`:""}</span>`:""}
-          </div>`).join("");
-        const doneRows = dones.map(done=>`<div class="occ-row"><span class="state done">✓ Fatto · ${fmtWhen(done.scheduled_at)}</span></div>`).join("");
+            <span class="state due">${occ.status==="snoozed"?`Rimandato · ${fmtWhen(occ.snooze_until)}`:`Da fare · ${fmtWhen(occ.scheduled_at)}`}</span>
+          </div>
+          ${r.can_confirm?`<div class="actions"><button class="main" data-act="done" data-id="${occ.occurrence_id}">✓ Fatto</button>${r.allow_snooze?`<button class="main ghost" data-act="snooze-open" data-id="${occ.occurrence_id}" data-reminder="${r.reminder_id}">Rimanda ▾</button>`:""}</div>`:""}`).join("");
+        const doneRows = this._tab==="today" ? dones.map(done=>`<div class="occ-row"><span class="state done">✓ Fatto · ${fmtWhen(done.scheduled_at)}</span></div>`).join("") : "";
+        const nextRows = !occs.length ? `
+          ${r.skipped_next?`<div class="occ-row"><span class="state skipped-s">⏭ Saltata · ${fmtWhen(r.skipped_next.scheduled_at)}${r.skipped_next.by_name?` · da ${esc(r.skipped_next.by_name)}`:""}</span></div>`:""}
+          <div class="occ-row"><span class="state later">Prossima · ${fmtWhen(r.next_at)}</span></div>` : "";
+        // Salta prossima: nascosto una tantum; con salto futuro
+        // diventa Annulla salto. Pausa sempre al destinatario.
+        const skipBtn = r.skipped_next?.occurrence_id
+          ? `<button class="ghost sm" data-act="unskip" data-id="${r.skipped_next.occurrence_id}">↩ Annulla salto</button>`
+          : (r.recurrence!=="once" && r.skip_target)
+            ? `<button class="ghost sm" data-act="skip-open" data-id="${r.reminder_id}">⏭ Salta prossima</button>` : "";
+        const secondRow = r.can_confirm
+          ? `<div class="actions2">${skipBtn}<button class="ghost sm" data-act="pause-open" data-id="${r.reminder_id}">⏸ Pausa…</button></div>` : "";
         return `<div class="item"><div class="icon">${esc(r.icon)}</div><div class="grow">
           <div class="title">${esc(r.title)}</div>
           <div class="small">${recurrenceLabel(r)} · ${reminderTimes(r).map(esc).join(" · ")}</div>
           <div class="occ-row">${this._peopleChips(r.recipient_people)}</div>
-          ${occRows}${doneRows}</div>
+          ${doneRows}${occRows}${nextRows}${secondRow}</div>
           ${state}
         </div>`;
       }).join("") : `<p class="muted">Nessun promemoria per te qui.</p>`;
@@ -266,6 +381,24 @@ class ReminderHubPanel extends HTMLElement {
       .grow{flex:1;min-width:180px}.title{font-weight:850}
       .state{font-size:12px;font-weight:850;padding:6px 9px;border-radius:999px;white-space:nowrap}.due{background:#4a2b10;color:#ffb86b}
       .done{background:#123d2b;color:#63e6a4}.later{background:#26344a;color:#b9c9dc}
+      .paused-s{background:#2e2447;color:#c4b5fd}
+      .skipped-s{background:#26344a;color:#b9c9dc;text-decoration:line-through}
+      .item.paused{opacity:.85;border-style:dashed}
+      .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:11px}
+      .actions .main{flex:1;min-width:118px;padding:12px 10px}
+      .actions2{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+      .actions2 button{flex:1;min-width:118px}
+      button.sm{padding:8px 13px;font-size:14px}
+      .sheet-opt{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:#101923;border:1px solid #26364a;color:#fff;border-radius:16px;padding:15px 16px;margin-top:10px;font-weight:800}
+      .sheet-opt .when{margin-left:auto;color:#ffb86b;font-weight:850;white-space:nowrap}
+      .sheet-opt small{display:block;color:#9fb0c0;font-weight:600;margin-top:2px}
+      .presets{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+      .presets button{background:#1e2a39;color:#cbd8e5}
+      .presets button.on{background:#ffb020;color:#201400}
+      .computed{background:#171208;border:1px solid #4a3a16;border-radius:15px;padding:13px 14px;margin-top:14px;font-size:14px}
+      .computed b{color:#ffb86b}
+      .toast{background:#123d2b;border:1px solid #1f6b4a;color:#c9f5dd;border-radius:14px;padding:12px 14px;margin-top:12px;font-size:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+      .toast b{color:#63e6a4}.toast button{margin-left:auto;background:transparent;color:#63e6a4;padding:4px 8px}
       .occ-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:9px}
       .occ-actions{display:inline-flex;gap:7px;flex-wrap:wrap}.occ-actions button{padding:7px 12px}
       .head-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
@@ -323,7 +456,8 @@ class ReminderHubPanel extends HTMLElement {
           <button data-act="new">＋ Nuovo promemoria</button>
           <button class="gear" data-act="manage" aria-label="Apri Gestione" title="Gestione">⚙️</button>
         </div></header>
-      ${this._error&&!this._edit?`<div class="error">${esc(this._error)}</div>`:""}
+      ${this._error&&!this._edit&&!this._sheet?`<div class="error">${esc(this._error)}</div>`:""}
+      ${this._toast?`<div class="toast" role="status"><span>⏰ Rimandato a <b>${esc(this._toast.label)}</b></span><button data-act="unsnooze" data-id="${this._toast.occurrence_id}">Annulla</button></div>`:""}
       ${this._view==="manage"?`<section class="card" aria-label="Gestione Reminder Hub">
         <div class="manage-head"><button class="ghost" data-act="monitor" aria-label="Torna ai promemoria">←</button>
           <h2>⚙️ Gestione</h2></div>
@@ -336,10 +470,76 @@ class ReminderHubPanel extends HTMLElement {
         ${listHtml}
       </section>`}
       ${this._edit?this._editorHtml():""}
+      ${this._sheet?this._sheetHtml():""}
     </main>`;
     this.shadowRoot.querySelectorAll("[data-act]").forEach(el=>el.addEventListener("click",()=>this._action(el.dataset.act,el.dataset.id,el.dataset)));
     this._syncMenu();
     if(this._edit) this._bindEditor();
+    if(this._sheet) this._bindSheet();
+  }
+  _sheetHtml(){
+    const sheet=this._sheet, r=this._reminder(sheet.reminder_id);
+    if(!r) return "";
+    const people=(r.recipient_people||[]).map(person=>esc(person.name)).join(", ");
+    let title="", body="", foot="";
+    if(sheet.kind==="snooze"){
+      const occ=(this._data?.occurrences||[]).find(o=>o.occurrence_id===sheet.occurrence_id);
+      title=`Rimanda ${esc(r.icon)} ${esc(r.title)}`;
+      const options=[["10m","10 minuti",""],["1h","1 ora",""],["tomorrow","Domani","stessa ora dell'occorrenza"]];
+      body=`<div class="small">Da fare · ${fmtWhen(occ?.scheduled_at)}${people?` · destinatari: ${people}`:""}</div>`
+        + options.map(([choice,label,sub])=>`<button class="sheet-opt" data-snooze-choice="${choice}"><span>${label}${sub?`<small>${sub}</small>`:""}</span><span class="when">${fmtWhen(snoozeWhen(choice,occ).toISOString())}</span></button>`).join("")
+        + `<div class="computed">Le altre occorrenze restano separate e arrivano regolarmente. L'insistenza su questa occorrenza si ferma.</div>`;
+      foot=`<button class="ghost save" data-act="sheet-cancel">Annulla</button>`;
+    } else if(sheet.kind==="skip"){
+      const target=r.skip_target;
+      title="⏭ Saltare questa occorrenza?";
+      body=`<div class="computed"><b>${esc(r.icon)} ${esc(r.title)} · ${fmtWhen(target?.scheduled_at)}</b><br>
+        Nessuna notifica per questa occorrenza.${target?.following_at?`<br>La successiva resta: <b>${fmtWhen(target.following_at)}</b>.`:""}</div>
+        <div class="small" style="margin-top:10px">Vale per tutti i destinatari${people?` (${people})`:""}, come Fatto. Resta registrata in Fatti come saltata, con chi l'ha saltata.</div>`;
+      foot=`<button class="ghost" data-act="sheet-cancel">Annulla</button>
+        <button class="save" data-act="skip-confirm" data-id="${r.reminder_id}">⏭ Salta ${fmtWhen(target?.scheduled_at)}</button>`;
+    } else if(sheet.kind==="pause"){
+      title=r.is_paused?"⏸ Cambia periodo di pausa":"⏸ Metti in pausa";
+      const presets=[[1,"Fino a domani"],[3,"3 giorni"],[7,"1 settimana"],[0,"Scegli data…"]];
+      const resume=pauseResumeAt(r,sheet.until);
+      body=`<div class="small">${esc(r.icon)} ${esc(r.title)} · ${recurrenceLabel(r)} ${reminderTimes(r).map(esc).join(" · ")}</div>
+        <div class="presets">${presets.map(([days,label])=>`<button data-pause-preset="${days}" class="${sheet.preset===days?"on":""}">${label}</button>`).join("")}</div>
+        <label>In pausa fino al (incluso)</label>
+        <input id="pause-until" type="date" value="${esc(sheet.until)}" min="${isoDateOf(new Date())}">
+        <div class="computed">Nessuna notifica fino a <b>${fmtDay(sheet.until)}</b>.${resume?`<br>Riprende automaticamente <b>${fmtWhen(resume.toISOString())}</b>.`:""}</div>
+        <div class="small" style="margin-top:10px">${r.is_paused?"":"L'occorrenza già da fare viene chiusa come saltata. "}La pausa vale per tutti i destinatari${people?` (${people})`:""}: non arriva nessuna notifica a nessuno.</div>`;
+      foot=`<button class="ghost" data-act="sheet-cancel">Annulla</button>
+        <button class="save" data-act="pause-confirm" data-id="${r.reminder_id}">⏸ ${r.is_paused?"Salva periodo":"Metti in pausa"}</button>`;
+    }
+    return `<div class="scrim" data-act="sheet-cancel"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+      <div class="handle"></div>
+      <div class="sheet-head"><h2>${title}</h2>
+        <button class="x" data-act="sheet-cancel" aria-label="Chiudi">✕</button></div>
+      <div class="sheet-body">
+      ${this._error?`<div class="error">${esc(this._error)}</div>`:""}
+      ${body}
+      </div>
+      <div class="sheet-foot">${foot}</div>
+    </section>`;
+  }
+  _bindSheet(){
+    const root=this.shadowRoot, sheet=this._sheet;
+    root.querySelectorAll("[data-snooze-choice]").forEach(btn=>btn.addEventListener("click",()=>this._action("snooze-choice",sheet.occurrence_id,{choice:btn.dataset.snoozeChoice,reminder:sheet.reminder_id})));
+    root.querySelectorAll("[data-pause-preset]").forEach(btn=>btn.addEventListener("click",()=>{
+      const days=Number(btn.dataset.pausePreset);
+      sheet.preset=days;
+      if(days>0){ const until=new Date(); until.setDate(until.getDate()+days); sheet.until=isoDateOf(until); }
+      this._render();
+    }));
+    root.querySelector("#pause-until")?.addEventListener("change",(ev)=>{
+      sheet.until=ev.target.value; sheet.preset=0; this._render();
+    });
+  }
+  _showToast(occurrenceId,label){
+    this._toast={occurrence_id:occurrenceId,label};
+    if(this._toastTimer) clearTimeout(this._toastTimer);
+    this._toastTimer=setTimeout(()=>{ this._toast=null; this._render(); },8000);
   }
   _editorHtml(){
     const r=this._edit, allOptions=this._recipientOptions();
@@ -403,14 +603,13 @@ class ReminderHubPanel extends HTMLElement {
       <div class="small">Vedono in Oggi e possono premere Fatto/Rimanda: <b>${derivedPeople.length?derivedPeople.map(person=>esc(person.name)).join(", "):"nessuno"}</b>. I telefoni seguono la persona; i gruppi si associano in Gestione ⚙️ → Destinatari.</div>
       <div style="margin-top:10px">
       ${[["require_confirmation","Richiedi conferma","Pulsante Fatto nella notifica"],
-         ["allow_snooze","Consenti rimanda","Pulsante Rimanda nella notifica"],
+         ["allow_snooze","Consenti rimanda","10 minuti / 1 ora / domani, da notifica e pannello"],
          ["insist_enabled","Insisti se non confermato","Ripeti la notifica finché non confermi"],
          ["enabled","Attivo","Promemoria attivo"]]
         .map(([k,l,d])=>`<div class="switch"><div><b>${l}</b><div class="small">${d}</div></div>
           <button class="toggle ${r[k]?"on":""}" data-toggle="${k}" aria-pressed="${Boolean(r[k])}" aria-label="${l}"></button></div>`).join("")}
       </div>
-      <div class="row"><div><label>Rimanda (minuti)</label><input id="f-snooze" type="number" min="5" max="1440" value="${r.snooze_minutes||60}"></div>
-      <div><label>Insisti ogni / max volte</label><div class="row">
+      <div class="row"><div><label>Insisti ogni / max volte</label><div class="row">
         <input id="f-insist-every" type="number" min="5" max="1440" value="${r.insist_every_minutes||30}" aria-label="Insisti ogni minuti">
         <input id="f-insist-max" type="number" min="1" max="10" value="${r.insist_max||3}" aria-label="Insisti massimo volte"></div></div></div>
       <div class="phone"><div class="small" style="margin:0 0 8px">ANTEPRIMA NOTIFICA</div><div class="notif">
@@ -442,7 +641,6 @@ class ReminderHubPanel extends HTMLElement {
     if(root.querySelector("#f-interval")) r.interval_days=Number(val("#f-interval")||2);
     r.start_date=val("#f-start")||null;
     r.end_date=val("#f-end")||null;
-    r.snooze_minutes=Number(val("#f-snooze")||60);
     r.insist_every_minutes=Number(val("#f-insist-every")||30);
     r.insist_max=Number(val("#f-insist-max")||3);
   }
@@ -492,10 +690,10 @@ class ReminderHubPanel extends HTMLElement {
       root.querySelector("#pv-msg").textContent=root.querySelector("#f-message")?.value||title;
       const actions=[];
       if(r.require_confirmation) actions.push("<span>Fatto</span>");
-      if(r.allow_snooze) actions.push(`<span>Rimanda ${root.querySelector("#f-snooze")?.value||60} min</span>`);
+      if(r.allow_snooze) actions.push("<span>Rimanda 10 min</span>","<span>Rimanda 1 ora</span>");
       root.querySelector("#pv-actions").innerHTML=actions.join("");
     };
-    ["#f-title","#f-message","#f-snooze"].forEach(id=>root.querySelector(id)?.addEventListener("input",preview));
+    ["#f-title","#f-message"].forEach(id=>root.querySelector(id)?.addEventListener("input",preview));
     preview();
     if(this._focusEditor){
       this._focusEditor=false;
@@ -522,7 +720,6 @@ class ReminderHubPanel extends HTMLElement {
       allow_snooze:Boolean(r.allow_snooze),
       insist_enabled:Boolean(r.insist_enabled),
       enabled:Boolean(r.enabled),
-      snooze_minutes:Number(r.snooze_minutes||60),
       insist_every_minutes:Number(r.insist_every_minutes||30),
       insist_max:Number(r.insist_max||3),
     };
@@ -570,12 +767,57 @@ class ReminderHubPanel extends HTMLElement {
         await this._hass.callWS({type:"reminder_hub/test",reminder_id:id});
         alert("Prova inviata"); return;
       }
-      if(["done","snooze","skip"].includes(act)){
-        await this._hass.callWS({type:`reminder_hub/${act}`,occurrence_id:id});
+      if(act==="done"){
+        await this._hass.callWS({type:"reminder_hub/done",occurrence_id:id});
         await this._load(); return;
       }
+      if(act==="snooze-open"){
+        this._sheet={kind:"snooze",occurrence_id:id,reminder_id:dataset.reminder};
+        this._error=""; this._render(); return;
+      }
+      if(act==="snooze-choice"){
+        const occ=(this._data?.occurrences||[]).find(o=>o.occurrence_id===id);
+        const label=fmtWhen(snoozeWhen(dataset.choice,occ).toISOString());
+        await this._hass.callWS({type:"reminder_hub/snooze",occurrence_id:id,choice:dataset.choice});
+        this._sheet=null; this._showToast(id,label);
+        await this._load(); return;
+      }
+      if(act==="unsnooze"){
+        await this._hass.callWS({type:"reminder_hub/unsnooze",occurrence_id:id});
+        this._toast=null; if(this._toastTimer) clearTimeout(this._toastTimer);
+        await this._load(); return;
+      }
+      if(act==="skip-open"){
+        this._sheet={kind:"skip",reminder_id:id}; this._error=""; this._render(); return;
+      }
+      if(act==="skip-confirm"){
+        const target=this._reminder(id)?.skip_target;
+        await this._hass.callWS({type:"reminder_hub/skip_next",reminder_id:id,scheduled_at:target?.scheduled_at});
+        this._sheet=null; await this._load(); return;
+      }
+      if(act==="unskip"){
+        await this._hass.callWS({type:"reminder_hub/unskip",occurrence_id:id});
+        await this._load(); return;
+      }
+      if(act==="pause-open"){
+        const reminder=this._reminder(id);
+        const until=new Date(); until.setDate(until.getDate()+7);
+        this._sheet={kind:"pause",reminder_id:id,preset:reminder?.is_paused?0:7,
+          until:reminder?.is_paused?reminder.paused_until:isoDateOf(until)};
+        this._error=""; this._render(); return;
+      }
+      if(act==="pause-confirm"){
+        const until=this.shadowRoot.querySelector("#pause-until")?.value||this._sheet?.until;
+        await this._hass.callWS({type:"reminder_hub/pause",reminder_id:id,until});
+        this._sheet=null; this._tab="upcoming"; await this._load(); return;
+      }
+      if(act==="resume"){
+        await this._hass.callWS({type:"reminder_hub/resume",reminder_id:id});
+        await this._load(); return;
+      }
+      if(act==="sheet-cancel"){ this._sheet=null; this._error=""; this._render(); return; }
     }catch(e){ this._error=e?.message||String(e); this._render(); }
   }
 }
-const PANEL_TAG = "reminder-hub-panel-0-1-12";
+const PANEL_TAG = "reminder-hub-panel-0-1-13";
 if (!customElements.get(PANEL_TAG)) customElements.define(PANEL_TAG, ReminderHubPanel);

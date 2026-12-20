@@ -1,9 +1,9 @@
 """Comandi websocket Reminder Hub.
 
 Permessi lato server: Gestione privato = solo proprietario (nemmeno
-admin), tutti = ogni autenticato; viste personali e Fatto/Rimanda
-solo destinatario effettivo (telefoni automatici, gruppi associati
-in Reminder Hub). Modifica proprietario (admin solo su "tutti"). L'id promemoria viaggia come ``reminder_id`` (``id``
+admin), tutti = ogni autenticato; viste personali e
+Fatto/Rimanda/Salta/Pausa solo destinatario effettivo (telefoni
+automatici, gruppi associati in Reminder Hub). Modifica proprietario (admin solo su "tutti"). L'id promemoria viaggia come ``reminder_id`` (``id``
 è riservato da HA per la richiesta websocket).
 """
 
@@ -73,7 +73,16 @@ def _occ_handler(method: str):
         try:
             if method == "snooze":
                 result = await manager.async_snooze(
-                    msg["occurrence_id"], msg.get("minutes"), user_id, is_admin
+                    msg["occurrence_id"], msg.get("minutes"), user_id, is_admin,
+                    choice=msg.get("choice"),
+                )
+            elif method == "unsnooze":
+                result = await manager.async_unsnooze(
+                    msg["occurrence_id"], user_id, is_admin
+                )
+            elif method == "unskip":
+                result = await manager.async_unskip(
+                    msg["occurrence_id"], user_id, is_admin
                 )
             elif method == "done":
                 result = await manager.async_done(msg["occurrence_id"], user_id, is_admin)
@@ -83,6 +92,36 @@ def _occ_handler(method: str):
             connection.send_error(msg["id"], "invalid_occurrence", str(err))
             return
         connection.send_result(msg["id"], {"occurrence": result})
+
+    return _handler
+
+
+def _reminder_handler(method: str):
+    async def _handler(hass, connection, msg):
+        manager = await _guard(hass, connection, msg)
+        if not manager:
+            return
+        user_id, is_admin = _user(connection)
+        try:
+            if method == "skip_next":
+                result = await manager.async_skip_next(
+                    msg["reminder_id"], user_id, is_admin,
+                    expected_at=msg.get("scheduled_at"),
+                )
+                connection.send_result(msg["id"], {"occurrence": result})
+                return
+            if method == "pause":
+                result = await manager.async_pause(
+                    msg["reminder_id"], msg.get("until"), user_id, is_admin
+                )
+            else:
+                result = await manager.async_resume(
+                    msg["reminder_id"], user_id, is_admin
+                )
+        except ReminderError as err:
+            connection.send_error(msg["id"], "not_allowed", str(err))
+            return
+        connection.send_result(msg["id"], {"reminder": result})
 
     return _handler
 
@@ -164,7 +203,21 @@ _COMMANDS = (
     ("snooze", {
         vol.Required("occurrence_id"): str,
         vol.Optional("minutes"): vol.Any(int, None),
+        vol.Optional("choice"): vol.Any(
+            vol.In(["10m", "1h", "tomorrow"]), None
+        ),
     }, _occ_handler("snooze")),
+    ("unsnooze", {vol.Required("occurrence_id"): str}, _occ_handler("unsnooze")),
+    ("unskip", {vol.Required("occurrence_id"): str}, _occ_handler("unskip")),
+    ("skip_next", {
+        vol.Required("reminder_id"): str,
+        vol.Optional("scheduled_at"): vol.Any(str, None),
+    }, _reminder_handler("skip_next")),
+    ("pause", {
+        vol.Required("reminder_id"): str,
+        vol.Required("until"): str,
+    }, _reminder_handler("pause")),
+    ("resume", {vol.Required("reminder_id"): str}, _reminder_handler("resume")),
     ("test", {vol.Required("reminder_id"): str}, _test),
     ("recipient_users", {
         vol.Required("service"): str,

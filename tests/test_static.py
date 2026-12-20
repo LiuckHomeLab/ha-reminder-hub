@@ -146,3 +146,55 @@ def test_personal_views_management_and_recipient_visibility():
     assert "can_confirm(reminder, user_id, catalog_by_id)" in manager
     assert "trusted_action=trusted" not in manager
     assert "is_recipient" in card and "reminder_hub/list" in card
+
+
+def test_pause_skip_snooze_render_parity():
+    panel = (PKG / "frontend" / "reminder-hub-panel.js").read_text()
+    card = (PKG / "frontend" / "reminder-hub-card.js").read_text()
+    manager = (PKG / "manager.py").read_text()
+    websocket = (PKG / "websocket.py").read_text()
+    services = (PKG / "services.yaml").read_text()
+    # Rimanda a scelta, editor senza minuti.
+    assert "Rimanda ▾" in panel and "10 minuti" in panel
+    assert "stessa ora dell'occorrenza" in panel
+    assert "Rimanda (minuti)" not in panel and "f-snooze" not in panel
+    assert "snooze_minutes" not in panel
+    assert "10 minuti / 1 ora / domani, da notifica e pannello" in panel
+    # Notifica: Fatto / +10 / +1 ora.
+    assert '"Rimanda 10 min"' in manager and '"Rimanda 1 ora"' in manager
+    assert "ACTION_SNOOZE_10_PREFIX" in manager
+    assert "ACTION_SNOOZE_60_PREFIX" in manager
+    # Salta prossima con conferma, annulla salto, nascosto una tantum.
+    assert "⏭ Salta prossima" in panel and "Saltare questa occorrenza?" in panel
+    assert "La successiva resta" in panel and "↩ Annulla salto" in panel
+    assert 'r.recurrence!=="once"' in panel
+    # Pausa preset/data inclusa, ripresa, fuori da Oggi.
+    for label in ("Fino a domani", "3 giorni", "1 settimana", "Scegli data…",
+                  "In pausa fino al (incluso)", "Riprende automaticamente",
+                  "▶ Riprendi ora", "Cambia periodo", "⏸ Pausa…"):
+        assert label in panel, label
+    assert "if(r.is_paused) return false" in panel  # fuori da Oggi
+    assert "chiusa come saltata" in panel
+    # Toast annulla rimando.
+    assert 'data-act="unsnooze"' in panel and "Rimandato a" in panel
+    # Gestione sola lettura: chip presenti, azioni solo nelle viste personali.
+    assert "In pausa fino a" in panel and "paused_by_name" in panel
+    manage_block = panel.split('} else if(this._view==="manage"){')[1].split(
+        '} else if(this._tab==="done"){')[0]
+    assert "pause-open" not in manage_block
+    assert "skip-open" not in manage_block
+    assert "data-act=\"resume\"" not in manage_block
+    # Storico con chi.
+    assert "by_name" in panel and "In pausa fino a" in panel
+    # Permessi server-side su tutte le azioni nuove.
+    for method in ("async_skip_next", "async_unskip", "async_pause",
+                   "async_resume", "async_unsnooze"):
+        assert method in manager, method
+    assert "can_confirm(reminder, user_id, catalog_by_id)" in manager
+    for command in ('"skip_next"', '"pause"', '"resume"', '"unskip"',
+                    '"unsnooze"'):
+        assert command in websocket, command
+    for service in ("skip_next:", "pause:", "resume:"):
+        assert service in services, service
+    # Card Home: pausa/saltata non prossimo né da fare.
+    assert "!r.is_paused" in card and "skipped_next" in card

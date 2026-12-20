@@ -1,7 +1,9 @@
-// Reminder Hub Card v0.1.12 — prossimo promemoria e da fare.
+// Reminder Hub Card v0.1.13 — prossimo promemoria e da fare.
 // Config: type: custom:reminder-hub-card, title opzionale.
 // Mostra solo promemoria destinati all'utente corrente (websocket
 // personale); Fatto solo al destinatario. Tocco: apre pannello.
+// In pausa o con prossima saltata: non risulta prossimo né da fare
+// (next_at lato server salta già pausa e occorrenza saltata).
 const esc = (v) => String(v ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
 const fmtWhen = (iso) => {
   if (!iso) return "";
@@ -35,14 +37,14 @@ class ReminderHubCard extends HTMLElement {
   }
   _render(){
     if(!this._hass) return;
-    const reminders=(this._data?.reminders||[]).filter(r=>r.is_recipient&&r.enabled);
+    const reminders=(this._data?.reminders||[]).filter(r=>r.is_recipient&&r.enabled&&!r.is_paused);
     const byId=new Map(reminders.map(r=>[r.reminder_id,r]));
     const due=(this._data?.occurrences||[])
       .filter(o=>["pending","snoozed"].includes(o.status)&&byId.has(o.reminder_id))
       .sort((a,b)=>String(a.scheduled_at).localeCompare(String(b.scheduled_at)))
       .map(o=>({...o,title:byId.get(o.reminder_id)?.title,icon:byId.get(o.reminder_id)?.icon}));
     const dueCount=due.length;
-    const next=reminders.filter(r=>r.next_at).sort((a,b)=>String(a.next_at).localeCompare(String(b.next_at)))[0];
+    const next=reminders.filter(r=>r.next_at&&r.next_at!==r.skipped_next?.scheduled_at).sort((a,b)=>String(a.next_at).localeCompare(String(b.next_at)))[0];
     const key=JSON.stringify([next?.reminder_id,next?.next_at,dueCount,due.map(d=>d.occurrence_id),this._config.title,Boolean(this._data)]);
     if(key===this._last) return; this._last=key;
     const firstDue=due[0];

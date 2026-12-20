@@ -443,7 +443,12 @@ def normalize_reminder(
         "visibility": visibility,
         "require_confirmation": bool(payload.get("require_confirmation", base.get("require_confirmation", True))),
         "allow_snooze": bool(payload.get("allow_snooze", base.get("allow_snooze", True))),
-        "snooze_minutes": _int_range(payload.get("snooze_minutes", base.get("snooze_minutes")), "rimanda minuti", 5, 1440, 60),
+        # Pausa: stato del destinatario, mai dal payload editor/import.
+        # L'editor la conserva; la cambiano solo pausa/ripresa.
+        "paused_until": _parse_date(base.get("paused_until"), "pausa fino al"),
+        "paused_by": base.get("paused_by"),
+        "paused_at": base.get("paused_at"),
+        "pause_resumed_at": base.get("pause_resumed_at"),
         "insist_enabled": bool(payload.get("insist_enabled", base.get("insist_enabled", False))),
         "insist_every_minutes": _int_range(payload.get("insist_every_minutes", base.get("insist_every_minutes")), "insistenza minuti", 5, 1440, 30),
         "insist_max": _int_range(payload.get("insist_max", base.get("insist_max")), "insistenza max", 1, 10, 3),
@@ -582,3 +587,176 @@ def occurrence_id(reminder: dict, when: datetime) -> str:
     return uuid.uuid5(uuid.NAMESPACE_URL, group_key(reminder, when)).hex
 
 
+
+
+# ------------------------------------------------- pausa / salta / rimanda
+
+SNOOZE_CHOICES = ("10m", "1h", "tomorrow")
+OPEN_STATUSES = ("pending", "snoozed")
+
+
+def snooze_until_for(choice: str, scheduled_at: datetime, now: datetime) -> datetime:
+    """Istante di ripresa per Rimanda 10 minuti / 1 ora / domani.
+
+    Domani = giorno dopo (rispetto a oggi o all'occorrenza, il più
+    tardo) alla stessa ora dell'occorrenza.
+    """
+    if choice == "10m":
+        return now + timedelta(minutes=10)
+    if choice == "1h":
+        return now + timedelta(hours=1)
+    if choice == "tomorrow":
+        day = max(now.date(), scheduled_at.date()) + timedelta(days=1)
+        return datetime.combine(day, scheduled_at.timetz())
+    raise ReminderError("scelta rimanda non valida (10 minuti, 1 ora o domani)")
+
+
+def parse_pause_until(value: Any, today: date) -> date:
+    """Data di fine pausa inclusa: da oggi, massimo un anno."""
+    parsed = _parse_date(value, "pausa fino al")
+    if not parsed:
+        raise ReminderError("data di fine pausa richiesta")
+    until = date.fromisoformat(parsed)
+    if until < today:
+        raise ReminderError("la pausa deve finire oggi o dopo")
+    if until > today + timedelta(days=366):
+        raise ReminderError("pausa troppo lunga (massimo un anno)")
+    return until
+
+
+def pause_until_date(reminder: dict) -> date | None:
+    raw = reminder.get("paused_until")
+    try:
+        return date.fromisoformat(str(raw)[:10]) if raw else None
+    except ValueError:
+        return None
+
+
+def is_paused(reminder: dict, today: date) -> bool:
+    """Pausa attiva: data inclusa non passata e non ripresa a mano."""
+    until = pause_until_date(reminder)
+    return bool(
+        until and today <= until and not reminder.get("pause_resumed_at")
+    )
+
+
+def pause_suppresses(reminder: dict, when: datetime) -> bool:
+    """Occorrenza da non notificare perché cade nella pausa.
+
+    Vale anche dopo la ripresa automatica (catch-up al riavvio: le
+    occorrenze del periodo in pausa non vengono recuperate) e, dopo
+    una ripresa manuale, solo per gli istanti precedenti alla ripresa:
+    quelle successive tornano regolari.
+    """
+    until = pause_until_date(reminder)
+    if not until or when.date() > until:
+        return False
+    resumed_raw = reminder.get("pause_resumed_at")
+    if resumed_raw:
+        try:
+            resumed = datetime.fromisoformat(str(resumed_raw))
+        except ValueError:
+            resumed = None
+        if resumed is not None:
+            if resumed.tzinfo is None and when.tzinfo is not None:
+                resumed = resumed.replace(tzinfo=when.tzinfo)
+            return when < resumed
+    return True
+
+
+def _record_for(records: dict, reminder: dict, when: datetime) -> dict | None:
+    return (records or {}).get(occurrence_id(reminder, when))
+
+
+def effective_next_occurrence(
+    reminder: dict,
+    after: datetime,
+    records: dict | None = None,
+) -> datetime | None:
+    """Prossima occorrenza reale: salta pausa, saltate e già risolte."""
+    if not reminder.get("enabled", True):
+        return None
+    horizon = after + timedelta(days=400)
+    for when in occurrences_between(reminder, after, horizon):
+        if pause_suppresses(reminder, when):
+            continue
+        record = _record_for(records or {}, reminder, when)
+        if record and record.get("status") not in OPEN_STATUSES:
+            continue
+        return when
+    return None
+
+
+def future_skipped_occurrence(
+    reminder: dict, now: datetime, records: dict | None = None
+) -> dict | None:
+    """Occorrenza futura già saltata (annullabile finché è futura)."""
+    candidates = []
+    for record in (records or {}).values():
+        if record.get("reminder_id") != reminder.get("reminder_id"):
+            continue
+        if record.get("status") != "skipped":
+            continue
+        try:
+            when = datetime.fromisoformat(str(record.get("scheduled_at")))
+        except (TypeError, ValueError):
+            continue
+        if when.tzinfo is None and now.tzinfo is not None:
+            when = when.replace(tzinfo=now.tzinfo)
+        if when > now:
+            candidates.append((when, record))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0])
+    return candidates[0][1]
+
+
+def first_unresolved_occurrence(
+    reminder: dict, now: datetime, records: dict | None = None
+) -> dict | None:
+    """Prima occorrenza non risolta, bersaglio di «Salta prossima».
+
+    Quella da fare se c'è, altrimenti la prossima futura non già
+    saltata/fatta. ``None`` per una tantum, in pausa, o se esiste già
+    un salto futuro annullabile (niente salti impilati).
+    """
+    if reminder.get("recurrence") == "once":
+        return None
+    if is_paused(reminder, now.date()):
+        return None
+    records = records or {}
+    open_records = []
+    for record in records.values():
+        if record.get("reminder_id") != reminder.get("reminder_id"):
+            continue
+        if record.get("status") in OPEN_STATUSES:
+            open_records.append(record)
+    if open_records:
+        open_records.sort(key=lambda r: str(r.get("scheduled_at") or ""))
+        record = open_records[0]
+        try:
+            when = datetime.fromisoformat(str(record.get("scheduled_at")))
+        except (TypeError, ValueError):
+            return None
+        return {
+            "occurrence_id": record.get("occurrence_id"),
+            "scheduled_at": when,
+            "is_open": True,
+        }
+    if future_skipped_occurrence(reminder, now, records):
+        return None
+    when = effective_next_occurrence(reminder, now, records)
+    if when is None:
+        return None
+    return {
+        "occurrence_id": occurrence_id(reminder, when),
+        "scheduled_at": when,
+        "is_open": False,
+    }
+
+
+def following_occurrence(
+    reminder: dict, target: datetime, records: dict | None = None
+) -> datetime | None:
+    """Occorrenza successiva a quella saltata (resta regolare)."""
+    return effective_next_occurrence(reminder, target, records)

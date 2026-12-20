@@ -1,7 +1,8 @@
 """Reminder Hub: promemoria configurabili da interfaccia.
 
 Pannello in barra laterale (privati/tutti con permessi lato
-server), card compatta, notifiche con Fatto/Rimanda, insistenza e
+server), card compatta, notifiche con Fatto/Rimanda 10 min/1 ora,
+Salta prossima e Pausa per un periodo, insistenza e
 storico. Nessun destinatario di default.
 """
 
@@ -95,9 +96,23 @@ def _register_services(hass: HomeAssistant) -> None:
                 await manager.async_done(call.data["occurrence_id"], user_id, is_admin)
             elif method == "skip":
                 await manager.async_skip(call.data["occurrence_id"], user_id, is_admin)
+            elif method == "skip_next":
+                await manager.async_skip_next(
+                    call.data["reminder_id"], user_id, is_admin
+                )
+            elif method == "pause":
+                await manager.async_pause(
+                    call.data["reminder_id"], call.data.get("until"),
+                    user_id, is_admin,
+                )
+            elif method == "resume":
+                await manager.async_resume(
+                    call.data["reminder_id"], user_id, is_admin
+                )
             else:
                 await manager.async_snooze(
-                    call.data["occurrence_id"], call.data.get("minutes"), user_id, is_admin
+                    call.data["occurrence_id"], call.data.get("minutes"),
+                    user_id, is_admin, choice=call.data.get("choice"),
                 )
         except ReminderError as err:
             raise HomeAssistantError(str(err)) from err
@@ -110,6 +125,15 @@ def _register_services(hass: HomeAssistant) -> None:
 
     async def _snooze(call: ServiceCall) -> None:
         await _call("snooze", call)
+
+    async def _skip_next(call: ServiceCall) -> None:
+        await _call("skip_next", call)
+
+    async def _pause(call: ServiceCall) -> None:
+        await _call("pause", call)
+
+    async def _resume(call: ServiceCall) -> None:
+        await _call("resume", call)
 
     async def _import_reminders(call: ServiceCall) -> dict:
         manager = get_manager(hass)
@@ -139,9 +163,26 @@ def _register_services(hass: HomeAssistant) -> None:
     if not hass.services.has_service(DOMAIN, "snooze"):
         hass.services.async_register(
             DOMAIN, "snooze", _snooze,
-            schema=schema.extend(
-                {vol.Optional("minutes"): vol.All(int, vol.Range(5, 1440))}
+            schema=schema.extend({
+                vol.Optional("choice"): vol.In(["10m", "1h", "tomorrow"]),
+                vol.Optional("minutes"): vol.All(int, vol.Range(5, 1440)),
+            }),
+        )
+    reminder_schema = vol.Schema({vol.Required("reminder_id"): cv.string})
+    if not hass.services.has_service(DOMAIN, "skip_next"):
+        hass.services.async_register(
+            DOMAIN, "skip_next", _skip_next, schema=reminder_schema
+        )
+    if not hass.services.has_service(DOMAIN, "pause"):
+        hass.services.async_register(
+            DOMAIN, "pause", _pause,
+            schema=reminder_schema.extend(
+                {vol.Required("until"): cv.string}
             ),
+        )
+    if not hass.services.has_service(DOMAIN, "resume"):
+        hass.services.async_register(
+            DOMAIN, "resume", _resume, schema=reminder_schema
         )
     if not hass.services.has_service(DOMAIN, "import_reminders"):
         hass.services.async_register(

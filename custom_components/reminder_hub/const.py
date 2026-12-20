@@ -1,7 +1,7 @@
 """Costanti per Reminder Hub."""
 
 DOMAIN = "reminder_hub"
-VERSION = "0.1.12"
+VERSION = "0.1.13"
 FRONTEND_URL = "/reminder_hub"
 PANEL_URL_PATH = "reminder-hub"
 PANEL_ELEMENT = f"reminder-hub-panel-{VERSION.replace('.', '-')}"  # tag versionato: bypassa la classe vecchia già registrata nella sessione frontend
@@ -13,4 +13,6 @@ STORAGE_KEY = "reminder_hub.data"
 STORAGE_VERSION = 1
 PLATFORMS = ["sensor", "binary_sensor"]
 ACTION_DONE_PREFIX = "REMINDER_HUB_DONE_"
-ACTION_SNOOZE_PREFIX = "REMINDER_HUB_SNOOZE_"
+ACTION_SNOOZE_PREFIX = "REMINDER_HUB_SNOOZE_"  # legacy: vecchie notifiche
+ACTION_SNOOZE_10_PREFIX = "REMINDER_HUB_SNOOZE10_"
+ACTION_SNOOZE_60_PREFIX = "REMINDER_HUB_SNOOZE60_"

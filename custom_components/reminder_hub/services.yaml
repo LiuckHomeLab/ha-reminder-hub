@@ -1,6 +1,6 @@
 done:
   name: Segna fatto
-  description: Segna come fatta un'occorrenza di promemoria (permessi privato/tutti applicati).
+  description: Segna come fatta un'occorrenza di promemoria (solo destinatario effettivo).
   fields:
     occurrence_id:
       name: ID occorrenza
@@ -9,7 +9,7 @@ done:
         text:
 skip:
   name: Salta
-  description: Salta un'occorrenza di promemoria.
+  description: Salta un'occorrenza di promemoria (solo destinatario effettivo).
   fields:
     occurrence_id:
       name: ID occorrenza
@@ -18,19 +18,62 @@ skip:
         text:
 snooze:
   name: Rimanda
-  description: Rimanda un'occorrenza di promemoria.
+  description: Rimanda un'occorrenza di 10 minuti, 1 ora o a domani stessa ora (solo destinatario effettivo).
   fields:
     occurrence_id:
       name: ID occorrenza
       required: true
       selector:
         text:
+    choice:
+      name: Rimanda di
+      selector:
+        select:
+          options:
+            - label: 10 minuti
+              value: 10m
+            - label: 1 ora
+              value: 1h
+            - label: Domani stessa ora
+              value: tomorrow
     minutes:
-      name: Minuti
+      name: Minuti (compatibilità)
       selector:
         number:
           min: 5
           max: 1440
+skip_next:
+  name: Salta prossima
+  description: Salta la prima occorrenza non risolta (solo destinatario effettivo, non per una tantum).
+  fields:
+    reminder_id:
+      name: ID promemoria
+      required: true
+      selector:
+        text:
+pause:
+  name: Metti in pausa
+  description: Nessuna notifica fino alla data inclusa, ripresa automatica il giorno dopo (solo destinatario effettivo).
+  fields:
+    reminder_id:
+      name: ID promemoria
+      required: true
+      selector:
+        text:
+    until:
+      name: In pausa fino al (incluso)
+      required: true
+      selector:
+        date:
+resume:
+  name: Riprendi ora
+  description: Riattiva subito un promemoria in pausa (solo destinatario effettivo).
+  fields:
+    reminder_id:
+      name: ID promemoria
+      required: true
+      selector:
+        text:
 import_reminders:
   name: Importa promemoria
   description: Importa o crea promemoria in blocco (solo amministratori, idempotente tramite import_key o source_automation).

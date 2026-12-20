@@ -1,9 +1,9 @@
-"""Manager Reminder Hub: store, scheduler, notifiche, azioni Fatto/Rimanda.
+"""Manager Reminder Hub: store, scheduler, notifiche, Fatto/Rimanda/Salta/Pausa.
 
 Regole:
 - nessun destinatario di default: senza destinatari il promemoria resta
   in Gestione ma non invia notifiche e non compare nelle viste personali;
-- Oggi/Prossimi/Fatti e Fatto/Rimanda/Salta sono solo del destinatario
+- Oggi/Prossimi/Fatti e Fatto/Rimanda/Salta/Pausa sono solo del destinatario
   effettivo: telefoni associati automaticamente alla persona, gruppi e
   servizi avanzati associati alle persone in Reminder Hub (Gestione);
   proprietario/admin/Tutti non danno bypass alla conferma;
@@ -33,6 +33,8 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     ACTION_DONE_PREFIX,
+    ACTION_SNOOZE_10_PREFIX,
+    ACTION_SNOOZE_60_PREFIX,
     ACTION_SNOOZE_PREFIX,
     DOMAIN,
     STORAGE_KEY,
@@ -65,6 +67,14 @@ from .reminders import (
     notify_retry_delay_seconds,
     occurrence_id,
     occurrences_between,
+    effective_next_occurrence,
+    first_unresolved_occurrence,
+    following_occurrence,
+    future_skipped_occurrence,
+    is_paused,
+    parse_pause_until,
+    pause_suppresses,
+    snooze_until_for,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -163,8 +173,8 @@ class ReminderHubManager:
         self._data["history"] = self._data["history"][-MAX_HISTORY:]
         await self._store.async_save(self._data)
 
-    def _log(self, data: dict, event: str, reminder: dict, occ: dict | None, user_id=None) -> None:
-        data["history"].append({
+    def _log(self, data: dict, event: str, reminder: dict, occ: dict | None, user_id=None, **extra) -> None:
+        entry = {
             "at": _now_iso(),
             "event": event,
             "reminder_id": reminder.get("reminder_id"),
@@ -172,7 +182,9 @@ class ReminderHubManager:
             "occurrence_id": (occ or {}).get("occurrence_id"),
             "scheduled_at": (occ or {}).get("scheduled_at"),
             "by": user_id,
-        })
+        }
+        entry.update(extra)
+        data["history"].append(entry)
 
     # ------------------------------------------------------------ CRUD
     async def _people(self) -> dict[str, dict[str, Any]]:
@@ -375,8 +387,53 @@ class ReminderHubManager:
                 if not manage and not recipient:
                     continue
                 item = dict(reminder)
-                nxt = next_occurrence(reminder, now)
+                records = data["occurrences"]
+                nxt = effective_next_occurrence(reminder, now, records)
                 item["next_at"] = nxt.isoformat() if nxt else None
+                paused = is_paused(reminder, now.date())
+                item["is_paused"] = paused
+                # Ripresa: prima occorrenza reale dopo la pausa
+                # (next_at la salta già); in pausa è quella mostrata.
+                item["resume_at"] = item["next_at"] if paused else None
+                paused_by = reminder.get("paused_by")
+                item["paused_by_name"] = (
+                    people[paused_by]["name"] if paused_by in people else None
+                )
+                skipped = future_skipped_occurrence(reminder, now, records)
+                if skipped:
+                    skipped_by = skipped.get("resolved_by")
+                    item["skipped_next"] = {
+                        "scheduled_at": skipped.get("scheduled_at"),
+                        "by_name": (
+                            people[skipped_by]["name"]
+                            if skipped_by in people else None
+                        ),
+                        # Id azione solo al destinatario: in Gestione
+                        # pausa/salto sono sola lettura.
+                        "occurrence_id": (
+                            skipped.get("occurrence_id") if recipient else None
+                        ),
+                    }
+                else:
+                    item["skipped_next"] = None
+                target = (
+                    first_unresolved_occurrence(reminder, now, records)
+                    if recipient else None
+                )
+                if target:
+                    following = following_occurrence(
+                        reminder, target["scheduled_at"], records
+                    )
+                    item["skip_target"] = {
+                        "occurrence_id": target["occurrence_id"],
+                        "scheduled_at": target["scheduled_at"].isoformat(),
+                        "is_open": target["is_open"],
+                        "following_at": (
+                            following.isoformat() if following else None
+                        ),
+                    }
+                else:
+                    item["skip_target"] = None
                 item["can_manage"] = manage
                 item["is_recipient"] = recipient
                 item["recipient_user_ids"] = effective_recipient_user_ids(
@@ -392,14 +449,26 @@ class ReminderHubManager:
                 reminders.append(item)
             # Occorrenze e storico: solo viste personali del destinatario.
             personal_ids = {r["reminder_id"] for r in reminders if r["is_recipient"]}
-            occurrences = [
-                dict(o) for o in data["occurrences"].values()
-                if o.get("reminder_id") in personal_ids
-            ]
+            occurrences = []
+            for occ in data["occurrences"].values():
+                if occ.get("reminder_id") not in personal_ids:
+                    continue
+                enriched = dict(occ)
+                resolved_by = occ.get("resolved_by")
+                enriched["resolved_by_name"] = (
+                    people[resolved_by]["name"] if resolved_by in people else None
+                )
+                occurrences.append(enriched)
             occurrences.sort(key=lambda o: o.get("scheduled_at") or "")
-            history = [
-                h for h in data["history"] if h.get("reminder_id") in personal_ids
-            ][-100:]
+            history = []
+            for entry in data["history"]:
+                if entry.get("reminder_id") not in personal_ids:
+                    continue
+                enriched = dict(entry)
+                by = entry.get("by")
+                enriched["by_name"] = people[by]["name"] if by in people else None
+                history.append(enriched)
+            history = history[-100:]
             public_catalog = [
                 {k: v for k, v in item.items() if k != "device_id"}
                 for item in catalog
@@ -598,6 +667,11 @@ class ReminderHubManager:
                     record["reminder_id"] = existing["reminder_id"]
                     record["owner_id"] = existing.get("owner_id") or user_id
                     record["created_at"] = existing.get("created_at") or record["created_at"]
+                    for pause_key in (
+                        "paused_until", "paused_by", "paused_at",
+                        "pause_resumed_at",
+                    ):
+                        record[pause_key] = existing.get(pause_key)
                     data["reminders"][record["reminder_id"]] = record
                     self._log(data, "import_updated", record, None, user_id)
                     summary["reminder_id"] = record["reminder_id"]
@@ -660,7 +734,12 @@ class ReminderHubManager:
         self._notify_listeners()
         return result
 
-    async def async_snooze(self, occ_id: str, minutes: int | None, user_id, is_admin, trusted_action: bool = False) -> dict:
+    async def async_snooze(self, occ_id: str, minutes: int | None = None, user_id=None, is_admin=False, choice: str | None = None) -> dict:
+        """Rimanda 10 minuti / 1 ora / domani stessa ora dell'occorrenza.
+
+        ``minutes`` resta per compatibilità servizio; pannello e
+        notifica usano ``choice``. Solo destinatario effettivo.
+        """
         async with self._lock:
             data = await self._loaded()
             occ = data["occurrences"].get(occ_id)
@@ -672,14 +751,198 @@ class ReminderHubManager:
                 raise ReminderError("solo il destinatario può rimandare questo promemoria")
             if not reminder.get("allow_snooze", True):
                 raise ReminderError("rimanda non consentito per questo promemoria")
-            delay = int(minutes or reminder.get("snooze_minutes", 60))
-            delay = max(5, min(delay, 1440))
+            if occ.get("status") not in OPEN_STATUSES:
+                raise ReminderError("occorrenza già risolta")
+            now = dt_util.now()
+            if choice:
+                scheduled = dt_util.parse_datetime(occ.get("scheduled_at") or "") or now
+                until = snooze_until_for(str(choice), scheduled, now)
+            else:
+                delay = max(5, min(int(minutes or 60), 1440))
+                until = now + timedelta(minutes=delay)
             occ["status"] = "snoozed"
             occ["next_retry_at"] = None
-            occ["snooze_until"] = (dt_util.now() + timedelta(minutes=delay)).isoformat()
-            self._log(data, "snoozed", reminder, occ, user_id)
+            occ["snooze_until"] = until.isoformat()
+            self._log(
+                data, "snoozed", reminder, occ, user_id,
+                snooze_until=occ["snooze_until"], choice=choice,
+            )
             await self._save()
             result = dict(occ)
+        self._notify_listeners()
+        return result
+
+    async def async_unsnooze(self, occ_id: str, user_id, is_admin) -> dict:
+        """Annulla rimando (toast): torna da fare, solo destinatario."""
+        async with self._lock:
+            data = await self._loaded()
+            occ = data["occurrences"].get(occ_id)
+            if occ is None:
+                raise ReminderError("occorrenza non trovata")
+            reminder = data["reminders"].get(occ["reminder_id"], {})
+            _, catalog_by_id, _ = await self._recipient_catalog(data)
+            if not can_confirm(reminder, user_id, catalog_by_id):
+                raise ReminderError("solo il destinatario può annullare il rimando")
+            until = dt_util.parse_datetime(occ.get("snooze_until") or "")
+            if occ.get("status") != "snoozed" or not until or until <= dt_util.now():
+                raise ReminderError("rimando non più annullabile")
+            occ["status"] = "pending"
+            occ["snooze_until"] = None
+            self._log(data, "snooze_undone", reminder, occ, user_id)
+            await self._save()
+            result = dict(occ)
+        self._notify_listeners()
+        return result
+
+    async def _recipient_reminder(self, data, reminder_id, user_id, action):
+        reminder = data["reminders"].get(reminder_id)
+        if reminder is None:
+            raise ReminderError("promemoria non trovato")
+        _, catalog_by_id, _ = await self._recipient_catalog(data)
+        if not can_confirm(reminder, user_id, catalog_by_id):
+            raise ReminderError(
+                f"solo il destinatario può {action} questo promemoria"
+            )
+        return reminder
+
+    async def async_skip_next(
+        self, reminder_id: str, user_id, is_admin, expected_at: str | None = None
+    ) -> dict:
+        """Salta la prima occorrenza non risolta (conferma data/ora).
+
+        Effetto condiviso tra destinatari, come Fatto; attribuzione in
+        storico. Una tantum escluso: saltarla equivarrebbe a eliminarla.
+        """
+        async with self._lock:
+            data = await self._loaded()
+            reminder = await self._recipient_reminder(
+                data, reminder_id, user_id, "saltare"
+            )
+            if reminder.get("recurrence") == "once":
+                raise ReminderError(
+                    "un promemoria una tantum non si salta: mettilo in pausa o eliminalo"
+                )
+            now = dt_util.now()
+            if is_paused(reminder, now.date()):
+                raise ReminderError("promemoria in pausa")
+            target = first_unresolved_occurrence(
+                reminder, now, data["occurrences"]
+            )
+            if target is None:
+                raise ReminderError("nessuna occorrenza da saltare")
+            if expected_at:
+                expected = dt_util.parse_datetime(expected_at)
+                if expected != target["scheduled_at"]:
+                    raise ReminderError(
+                        "l'occorrenza da saltare è cambiata: ricontrolla data e ora"
+                    )
+            occ = data["occurrences"].get(target["occurrence_id"])
+            if occ is None:
+                when = target["scheduled_at"]
+                occ = {
+                    "occurrence_id": target["occurrence_id"],
+                    "reminder_id": reminder_id,
+                    "group_key": group_key(reminder, when),
+                    "scheduled_at": when.isoformat(),
+                    "status": "pending",
+                    "attempts": 0,
+                    "delivered_recipients": [],
+                    "delivery_retry_count": 0,
+                    "next_retry_at": None,
+                    "last_delivery_error": None,
+                    "last_notified_at": None,
+                    "snooze_until": None,
+                    "resolved_at": None,
+                    "resolved_by": None,
+                }
+                data["occurrences"][occ["occurrence_id"]] = occ
+            occ["status"] = "skipped"
+            occ["next_retry_at"] = None
+            occ["snooze_until"] = None
+            occ["resolved_at"] = _now_iso()
+            occ["resolved_by"] = user_id
+            self._log(data, "skipped", reminder, occ, user_id)
+            await self._save()
+            result = dict(occ)
+        self._notify_listeners()
+        return result
+
+    async def async_unskip(self, occ_id: str, user_id, is_admin) -> dict:
+        """Annulla salto finché l'occorrenza è futura (solo destinatario)."""
+        async with self._lock:
+            data = await self._loaded()
+            occ = data["occurrences"].get(occ_id)
+            if occ is None:
+                raise ReminderError("occorrenza non trovata")
+            reminder = data["reminders"].get(occ["reminder_id"], {})
+            _, catalog_by_id, _ = await self._recipient_catalog(data)
+            if not can_confirm(reminder, user_id, catalog_by_id):
+                raise ReminderError("solo il destinatario può annullare il salto")
+            when = dt_util.parse_datetime(occ.get("scheduled_at") or "")
+            if occ.get("status") != "skipped" or not when or when <= dt_util.now():
+                raise ReminderError("salto non più annullabile: l'ora è passata")
+            result = dict(occ)
+            del data["occurrences"][occ_id]
+            self._log(data, "skip_undone", reminder, occ, user_id)
+            await self._save()
+        self._notify_listeners()
+        return result
+
+    async def async_pause(
+        self, reminder_id: str, until_value, user_id, is_admin
+    ) -> dict:
+        """Pausa fino a data inclusa, ripresa automatica il giorno dopo.
+
+        Le occorrenze da fare vengono chiuse come saltate. Vale per
+        tutti i destinatari; solo un destinatario può metterla o
+        cambiarne il periodo.
+        """
+        async with self._lock:
+            data = await self._loaded()
+            reminder = await self._recipient_reminder(
+                data, reminder_id, user_id, "mettere in pausa"
+            )
+            now = dt_util.now()
+            until = parse_pause_until(until_value, now.date())
+            was_paused = is_paused(reminder, now.date())
+            for occ in list(data["occurrences"].values()):
+                if occ.get("reminder_id") != reminder_id:
+                    continue
+                if occ.get("status") not in OPEN_STATUSES:
+                    continue
+                occ["status"] = "skipped"
+                occ["next_retry_at"] = None
+                occ["snooze_until"] = None
+                occ["resolved_at"] = _now_iso()
+                occ["resolved_by"] = user_id
+                self._log(data, "skipped", reminder, occ, user_id, via="pause")
+            reminder["paused_until"] = until.isoformat()
+            reminder["paused_by"] = user_id
+            if not was_paused:
+                reminder["paused_at"] = _now_iso()
+            reminder["pause_resumed_at"] = None
+            self._log(
+                data, "paused", reminder, None, user_id,
+                paused_until=until.isoformat(),
+            )
+            await self._save()
+            result = dict(reminder)
+        self._notify_listeners()
+        return result
+
+    async def async_resume(self, reminder_id: str, user_id, is_admin) -> dict:
+        """Riprendi ora: prossima occorrenza futura, niente recuperi."""
+        async with self._lock:
+            data = await self._loaded()
+            reminder = await self._recipient_reminder(
+                data, reminder_id, user_id, "riprendere"
+            )
+            if not is_paused(reminder, dt_util.now().date()):
+                raise ReminderError("promemoria non in pausa")
+            reminder["pause_resumed_at"] = _now_iso()
+            self._log(data, "resumed", reminder, None, user_id)
+            await self._save()
+            result = dict(reminder)
         self._notify_listeners()
         return result
 
@@ -733,6 +996,10 @@ class ReminderHubManager:
                 if not reminder.get("enabled", True):
                     continue
                 for when in occurrences_between(reminder, start, now):
+                    if pause_suppresses(reminder, when):
+                        # In pausa (o periodo in pausa al catch-up):
+                        # nessuna occorrenza, nessun recupero dopo.
+                        continue
                     occ_id = occurrence_id(reminder, when)
                     existing = data["occurrences"].get(occ_id)
                     if existing:
@@ -751,6 +1018,18 @@ class ReminderHubManager:
                                 existing["snooze_until"] = None
                             to_send[existing["occurrence_id"]] = (dict(reminder), dict(existing))
                             changed = True
+                        continue
+                    # Rimanda a domani stessa ora: se coincide con
+                    # questa occorrenza resta una sola da fare, quella
+                    # rimandata; non crearne una seconda.
+                    if any(
+                        other.get("reminder_id") == reminder["reminder_id"]
+                        and other.get("status") == "snoozed"
+                        and dt_util.parse_datetime(
+                            other.get("snooze_until") or ""
+                        ) == when
+                        for other in data["occurrences"].values()
+                    ):
                         continue
                     occ = {
                         "occurrence_id": occ_id,
@@ -778,6 +1057,8 @@ class ReminderHubManager:
                     continue
                 reminder = data["reminders"].get(occ["reminder_id"])
                 if not reminder or not reminder.get("enabled", True):
+                    continue
+                if is_paused(reminder, now.date()):
                     continue
                 if occ["status"] == "pending" and occ.get("next_retry_at"):
                     retry_at = dt_util.parse_datetime(occ["next_retry_at"])
@@ -857,8 +1138,12 @@ class ReminderHubManager:
             })
         if reminder.get("allow_snooze") and not test:
             actions.append({
-                "action": f"{ACTION_SNOOZE_PREFIX}{occ['occurrence_id']}",
-                "title": f"Rimanda {reminder.get('snooze_minutes', 60)} min",
+                "action": f"{ACTION_SNOOZE_10_PREFIX}{occ['occurrence_id']}",
+                "title": "Rimanda 10 min",
+            })
+            actions.append({
+                "action": f"{ACTION_SNOOZE_60_PREFIX}{occ['occurrence_id']}",
+                "title": "Rimanda 1 ora",
             })
         title = f"{reminder.get('icon', '🔔')} {reminder.get('title', 'Promemoria')}"
         if test:
@@ -963,7 +1248,10 @@ class ReminderHubManager:
     @callback
     def _on_action(self, event: Event) -> None:
         action = str(event.data.get("action") or "")
-        if not (action.startswith(ACTION_DONE_PREFIX) or action.startswith(ACTION_SNOOZE_PREFIX)):
+        if not action.startswith((
+            ACTION_DONE_PREFIX, ACTION_SNOOZE_10_PREFIX,
+            ACTION_SNOOZE_60_PREFIX, ACTION_SNOOZE_PREFIX,
+        )):
             return
         user_id = event.context.user_id if event.context else None
         device_id = event.data.get("device_id")
@@ -984,8 +1272,21 @@ class ReminderHubManager:
         try:
             if action.startswith(ACTION_DONE_PREFIX):
                 await self._resolve(action[len(ACTION_DONE_PREFIX):], "done", user_id, False)
-            else:
-                await self.async_snooze(action[len(ACTION_SNOOZE_PREFIX):], None, user_id, False)
+            elif action.startswith(ACTION_SNOOZE_10_PREFIX):
+                await self.async_snooze(
+                    action[len(ACTION_SNOOZE_10_PREFIX):], None, user_id, False,
+                    choice="10m",
+                )
+            elif action.startswith(ACTION_SNOOZE_60_PREFIX):
+                await self.async_snooze(
+                    action[len(ACTION_SNOOZE_60_PREFIX):], None, user_id, False,
+                    choice="1h",
+                )
+            else:  # azione legacy da notifica precedente all'aggiornamento
+                await self.async_snooze(
+                    action[len(ACTION_SNOOZE_PREFIX):], None, user_id, False,
+                    choice="1h",
+                )
         except ReminderError as err:
             _LOGGER.warning("Reminder Hub: azione notifica rifiutata: %s", err)
 
@@ -999,10 +1300,16 @@ class ReminderHubManager:
                 1 for o in data["occurrences"].values()
                 if o.get("status") in OPEN_STATUSES
                 and o.get("reminder_id") in data["reminders"]
+                and not is_paused(
+                    data["reminders"][o["reminder_id"]], now.date()
+                )
             )
             upcoming = [
                 nxt for reminder in data["reminders"].values()
-                if (nxt := next_occurrence(reminder, now)) is not None
+                if (nxt := effective_next_occurrence(
+                    reminder, now, data["occurrences"]
+                )) is not None
+                and not is_paused(reminder, now.date())
             ]
             return {
                 "due_count": due_count,
