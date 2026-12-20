@@ -1,7 +1,7 @@
-// Reminder Hub Card v0.1.7 — prossimo promemoria e da fare.
+// Reminder Hub Card v0.1.8 — prossimo promemoria e da fare.
 // Config: type: custom:reminder-hub-card, title opzionale.
-// Mostra solo promemoria visibili a tutti (entità riepilogo condivise);
-// i privati restano nel pannello del proprietario. Tocco: apre pannello.
+// Mostra solo promemoria destinati all'utente corrente (websocket
+// personale); Fatto solo al destinatario. Tocco: apre pannello.
 const esc = (v) => String(v ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
 const fmtWhen = (iso) => {
   if (!iso) return "";
@@ -14,11 +14,19 @@ const fmtWhen = (iso) => {
 };
 
 class ReminderHubCard extends HTMLElement {
-  constructor(){ super(); this.attachShadow({mode:"open"}); this._config={title:"Promemoria"}; this._last=""; }
+  constructor(){ super(); this.attachShadow({mode:"open"}); this._config={title:"Promemoria"}; this._last=""; this._data=null; this._loading=false; this._loadedAt=0; }
   static getStubConfig(){ return {}; }
   static getConfigElement(){ return document.createElement("reminder-hub-card-editor"); }
   setConfig(config){ this._config={title:"Promemoria",...config}; this._last=""; this._render(); }
-  set hass(hass){ this._hass=hass; this._render(); }
+  set hass(hass){ this._hass=hass; this._maybeLoad(); this._render(); }
+  async _maybeLoad(force=false){
+    if(!this._hass?.callWS || this._loading) return;
+    if(!force && Date.now()-this._loadedAt<15000) return;
+    this._loading=true;
+    try{ this._data=await this._hass.callWS({type:"reminder_hub/list"}); this._loadedAt=Date.now(); this._last=""; }
+    catch(e){ this._data=null; }
+    finally{ this._loading=false; this._render(); }
+  }
   getCardSize(){ return 2; }
   _sensor(){
     const states=this._hass?.states||{};
@@ -27,17 +35,22 @@ class ReminderHubCard extends HTMLElement {
   }
   _render(){
     if(!this._hass) return;
-    const sensor=this._sensor();
-    const attrs=sensor?.attributes||{};
-    const due=attrs.due||[], dueCount=attrs.due_count||0;
-    const nextTitle=sensor?.state && sensor.state!=="unknown" ? sensor.state : null;
-    const key=JSON.stringify([nextTitle,attrs.next_at,dueCount,due.map(d=>d.occurrence_id),this._config.title]);
+    const reminders=(this._data?.reminders||[]).filter(r=>r.is_recipient&&r.enabled);
+    const byId=new Map(reminders.map(r=>[r.reminder_id,r]));
+    const due=(this._data?.occurrences||[])
+      .filter(o=>["pending","snoozed"].includes(o.status)&&byId.has(o.reminder_id))
+      .sort((a,b)=>String(a.scheduled_at).localeCompare(String(b.scheduled_at)))
+      .map(o=>({...o,title:byId.get(o.reminder_id)?.title,icon:byId.get(o.reminder_id)?.icon}));
+    const dueCount=due.length;
+    const next=reminders.filter(r=>r.next_at).sort((a,b)=>String(a.next_at).localeCompare(String(b.next_at)))[0];
+    const key=JSON.stringify([next?.reminder_id,next?.next_at,dueCount,due.map(d=>d.occurrence_id),this._config.title,Boolean(this._data)]);
     if(key===this._last) return; this._last=key;
     const firstDue=due[0];
-    const subtitle = dueCount
+    const subtitle = !this._data ? "Caricamento promemoria…"
+      : dueCount
       ? `Da fare: ${esc(firstDue?.title||"")} ${dueCount>1?`e altri ${dueCount-1}`:""}`
-      : nextTitle ? `Prossimo: ${esc(attrs.next_icon||"🔔")} ${esc(nextTitle)} ${fmtWhen(attrs.next_at)}`
-      : "Nessun promemoria in programma";
+      : next ? `Prossimo: ${esc(next.icon||"🔔")} ${esc(next.title)} ${fmtWhen(next.next_at)}`
+      : "Nessun promemoria per te in programma";
     this.shadowRoot.innerHTML=`<style>
       ha-card{padding:16px;cursor:pointer}
       .row{display:flex;gap:13px;align-items:center}
@@ -60,7 +73,7 @@ class ReminderHubCard extends HTMLElement {
     const doneBtn=this.shadowRoot.querySelector("#done");
     if(doneBtn && firstDue) doneBtn.addEventListener("click",async(ev)=>{
       ev.stopPropagation();
-      try{ await this._hass.callWS({type:"reminder_hub/done",occurrence_id:firstDue.occurrence_id}); this._last=""; }
+      try{ await this._hass.callWS({type:"reminder_hub/done",occurrence_id:firstDue.occurrence_id}); await this._maybeLoad(true); }
       catch(e){ /* permessi: il pannello mostra l'errore */ }
     });
   }

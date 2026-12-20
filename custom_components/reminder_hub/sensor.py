@@ -1,4 +1,4 @@
-"""Sensore riepilogo Reminder Hub (solo promemoria visibili a tutti)."""
+"""Sensore riepilogo Reminder Hub: solo conteggi condivisi, nessun titolo."""
 
 from __future__ import annotations
 
@@ -58,15 +58,12 @@ class ReminderHubNextSensor(SensorEntity):
 
     @property
     def native_value(self):
-        nxt = self._summary.get("next")
-        return nxt["title"] if nxt else None
+        return self._summary.get("due_count", 0)
 
     @property
     def extra_state_attributes(self):
         return {
-            "next_at": (self._summary.get("next") or {}).get("at"),
-            "next_icon": (self._summary.get("next") or {}).get("icon"),
+            "next_at": self._summary.get("next_at"),
             "due_count": self._summary.get("due_count", 0),
-            "due": self._summary.get("due", []),
             "reminders_count": self._summary.get("reminders_count", 0),
         }

@@ -15,6 +15,12 @@ _spec.loader.exec_module(_mod)
 ReminderError = _mod.ReminderError
 can_confirm, can_delete, can_edit, can_view = (
     _mod.can_confirm, _mod.can_delete, _mod.can_edit, _mod.can_view)
+can_manage_view, is_recipient = _mod.can_manage_view, _mod.is_recipient
+recipient_kind = _mod.recipient_kind
+normalize_recipient_users = _mod.normalize_recipient_users
+normalize_recipient_visibility = _mod.normalize_recipient_visibility
+recipient_visible_in_creation = _mod.recipient_visible_in_creation
+effective_recipient_user_ids = _mod.effective_recipient_user_ids
 group_key, occurrence_id = _mod.group_key, _mod.occurrence_id
 recipient_label, reminder_times = _mod.recipient_label, _mod.reminder_times
 next_occurrence, occurrences_between = _mod.next_occurrence, _mod.occurrences_between
@@ -71,17 +77,33 @@ def test_end_date():
 
 
 def test_visibility_private_all_only():
-    private = make(visibility="private")
-    assert can_view(private, "owner") and can_confirm(private, "owner")
-    assert not can_view(private, "other")
-    assert not can_confirm(private, "other")
-    assert not can_edit(private, "other", is_admin=True)  # nemmeno admin
+    catalog = {
+        "mobile_app_telefono_owner": {"user_ids": ["owner"]},
+        "mobile_app_telefono_other": {"user_ids": ["other"]},
+        "famiglia": {"user_ids": ["owner", "other"]},
+    }
+    private = make(visibility="private", recipients=["mobile_app_telefono_other"])
+    # Gestione: privato solo proprietario, nemmeno admin.
+    assert can_manage_view(private, "owner") and can_view(private, "owner")
+    assert not can_manage_view(private, "other")
+    assert not can_edit(private, "other", is_admin=True)
     assert not can_delete(private, "other", is_admin=True)
-    everyone = make(visibility="all")
-    assert can_view(everyone, "other") and can_confirm(everyone, "other")
+    # Personale/conferma: solo destinatario, anche se creato da altri.
+    assert is_recipient(private, "other", catalog)
+    assert can_confirm(private, "other", catalog)
+    assert not can_confirm(private, "owner", catalog)  # proprietario non destinatario
+    everyone = make(visibility="all", recipients=["mobile_app_telefono_owner"])
+    assert can_manage_view(everyone, "other")
+    assert not can_confirm(everyone, "other", catalog)  # Tutti non basta
+    assert can_confirm(everyone, "owner", catalog)
     assert not can_edit(everyone, "other", is_admin=False)
     assert can_edit(everyone, "other", is_admin=True)
     assert can_edit(everyone, "owner", is_admin=False)
+    group = make(visibility="all", recipients=["famiglia"])
+    assert effective_recipient_user_ids(group, catalog) == ["owner", "other"]
+    assert can_confirm(group, "other", catalog)
+    unassociated = make(visibility="all", recipients=["famiglia"])
+    assert not can_confirm(unassociated, "owner", {"famiglia": {"user_ids": []}})
     for bad in ("family", "selected", "personal"):
         # legacy mappati, mai esposti come opzioni
         mapped = make(visibility=bad)
@@ -173,3 +195,28 @@ def test_recipient_labels_readable():
     assert recipient_label("mobile_app_23090ra98g") == "Telefono (23090RA98G)"
     assert recipient_label("famiglia") == "Famiglia"
     assert recipient_label("persistent_notification") == "Notifica persistente"
+
+
+def test_recipient_kinds_and_associations():
+    assert recipient_kind("mobile_app_telefono") == "phone"
+    assert recipient_kind("famiglia") == "group"
+    assert recipient_kind("persistent_notification") == "other"
+    assert normalize_recipient_users({
+        "notify.famiglia": ["a", "b", "a"],
+        "mobile_app_telefono": ["a"],  # telefoni mai associati a mano
+        "bad-name!": ["a"],
+        "vuoto": [],
+    }) == {"famiglia": ["a", "b"]}
+
+
+def test_recipient_visible_in_creation_defaults_and_overrides():
+    assert recipient_visible_in_creation("mobile_app_telefono") is True
+    assert recipient_visible_in_creation("famiglia") is True
+    assert recipient_visible_in_creation("persistent_notification") is False
+    assert recipient_visible_in_creation("notify") is False
+    overrides = {"famiglia": False, "persistent_notification": True, "x": "yes"}
+    assert normalize_recipient_visibility(overrides) == {
+        "famiglia": False, "persistent_notification": True,
+    }
+    assert recipient_visible_in_creation("famiglia", overrides) is False
+    assert recipient_visible_in_creation("persistent_notification", overrides) is True

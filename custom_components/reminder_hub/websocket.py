@@ -1,8 +1,9 @@
 """Comandi websocket Reminder Hub.
 
-Permessi lato server: privato = solo proprietario (nemmeno admin);
-tutti = ogni utente autenticato vede/conferma; modifica proprietario
-(admin solo su "tutti", mai su privato altrui). L'id promemoria viaggia come ``reminder_id`` (``id``
+Permessi lato server: Gestione privato = solo proprietario (nemmeno
+admin), tutti = ogni autenticato; viste personali e Fatto/Rimanda
+solo destinatario effettivo (telefoni automatici, gruppi associati
+in Reminder Hub). Modifica proprietario (admin solo su "tutti"). L'id promemoria viaggia come ``reminder_id`` (``id``
 è riservato da HA per la richiesta websocket).
 """
 
@@ -86,6 +87,36 @@ def _occ_handler(method: str):
     return _handler
 
 
+async def _recipient_users(hass, connection, msg):
+    manager = await _guard(hass, connection, msg)
+    if not manager:
+        return
+    user_id, is_admin = _user(connection)
+    try:
+        result = await manager.async_set_recipient_users(
+            msg["service"], msg.get("user_ids") or [], user_id, is_admin
+        )
+    except ReminderError as err:
+        connection.send_error(msg["id"], "not_allowed", str(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
+async def _recipient_visibility(hass, connection, msg):
+    manager = await _guard(hass, connection, msg)
+    if not manager:
+        return
+    user_id, is_admin = _user(connection)
+    try:
+        result = await manager.async_set_recipient_visibility(
+            msg["service"], bool(msg["visible"]), user_id, is_admin
+        )
+    except ReminderError as err:
+        connection.send_error(msg["id"], "not_allowed", str(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
 async def _test(hass, connection, msg):
     manager = await _guard(hass, connection, msg)
     if not manager:
@@ -135,6 +166,14 @@ _COMMANDS = (
         vol.Optional("minutes"): vol.Any(int, None),
     }, _occ_handler("snooze")),
     ("test", {vol.Required("reminder_id"): str}, _test),
+    ("recipient_users", {
+        vol.Required("service"): str,
+        vol.Optional("user_ids"): [str],
+    }, _recipient_users),
+    ("recipient_visibility", {
+        vol.Required("service"): str,
+        vol.Required("visible"): bool,
+    }, _recipient_visibility),
 )
 
 

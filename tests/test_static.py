@@ -114,3 +114,25 @@ def test_panel_registration_is_versioned_and_replaced():
     assert "async_remove_panel(hass, PANEL_URL_PATH)" in init
     assert '"module_url": f"{PANEL_URL}?v={VERSION}"' in init
     assert 'add_extra_js_url(hass, f"{CARD_URL}?v={VERSION}")' in init
+
+
+def test_personal_views_management_and_recipient_visibility():
+    panel = (PKG / "frontend" / "reminder-hub-panel.js").read_text()
+    card = (PKG / "frontend" / "reminder-hub-card.js").read_text()
+    manager = (PKG / "manager.py").read_text()
+    websocket = (PKG / "websocket.py").read_text()
+    assert 'data-act="manage"' in panel and "⚙️" in panel
+    assert '["today","Oggi"],["upcoming","Prossimi"],["done","Fatti"]' in panel
+    assert '["all","Tutti"]' not in panel
+    assert "is_recipient" in panel and "can_manage" in panel
+    assert "Gestione" in panel and "Destinatari" in panel
+    assert "Persona riconosciuta automaticamente" in panel
+    assert "Altri servizi non personali" in panel
+    assert "Visibile in creazione" in panel
+    assert "o.visible_in_creation||recip.has(o.id)" in panel
+    assert "recipient_visibility" in websocket
+    assert "async_set_recipient_visibility" in manager
+    assert "async_set_recipient_users" in manager
+    assert "can_confirm(reminder, user_id, catalog_by_id)" in manager
+    assert "trusted_action=trusted" not in manager
+    assert "is_recipient" in card and "reminder_hub/list" in card

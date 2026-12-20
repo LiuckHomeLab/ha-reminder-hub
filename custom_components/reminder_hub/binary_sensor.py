@@ -1,4 +1,4 @@
-"""Binary sensor: promemoria visibili a tutti da fare."""
+"""Binary sensor: esistono promemoria da fare (solo conteggio)."""
 
 from __future__ import annotations
 
@@ -64,5 +64,4 @@ class ReminderHubDueSensor(BinarySensorEntity):
     def extra_state_attributes(self):
         return {
             "due_count": self._summary.get("due_count", 0),
-            "due": self._summary.get("due", []),
         }

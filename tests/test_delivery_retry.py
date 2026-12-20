@@ -219,3 +219,84 @@ def test_catch_up_waits_for_home_assistant_started():
         await manager.async_stop()
 
     asyncio.run(scenario())
+
+
+def test_recipient_catalog_group_visibility_and_confirm_only_recipient():
+    manager_mod = _load_manager_module()
+
+    class User:
+        def __init__(self, user_id, name, admin=False):
+            self.id = user_id
+            self.name = name
+            self.is_admin = admin
+            self.is_active = True
+            self.system_generated = False
+
+    class Auth:
+        async def async_get_users(self):
+            return [User("luca", "Luca", True), User("giulia", "Giulia")]
+
+    class States:
+        def async_all(self, domain):
+            return []
+
+    async def scenario():
+        hass = FakeHass()
+        hass.auth = Auth()
+        hass.states = States()
+        hass.services.available.update({
+            "mobile_app_telefono_luca", "mobile_app_telefono_giulia",
+            "famiglia", "persistent_notification",
+        })
+        manager = manager_mod.ReminderHubManager(hass, {})
+        reminder = _reminder()
+        reminder.update({
+            "owner_id": "luca",
+            "recipients": ["mobile_app_telefono_giulia"],
+            "require_confirmation": True,
+            "allow_snooze": True,
+            "auto_delete": "none",
+            "recurrence": "daily",
+        })
+        occ = _occurrence()
+        manager._data = {
+            "reminders": {"r1": reminder},
+            "occurrences": {occ["occurrence_id"]: occ},
+            "history": [],
+            "recipient_users": {},
+            "recipient_visibility": {},
+        }
+        # Telefono Giulia riconosciuto dal nome persona; Luca proprietario
+        # e admin ma non destinatario: niente conferma.
+        listed = await manager.async_list("luca", True)
+        item = listed["reminders"][0]
+        assert item["can_manage"] is True and item["is_recipient"] is False
+        assert item["can_confirm"] is False
+        assert listed["occurrences"] == []  # storico/occorrenze personali
+        catalog = {c["id"]: c for c in listed["notify_services"]}
+        assert catalog["mobile_app_telefono_giulia"]["user_ids"] == ["giulia"]
+        assert catalog["mobile_app_telefono_giulia"]["visible_in_creation"] is True
+        assert catalog["famiglia"]["visible_in_creation"] is True
+        assert catalog["persistent_notification"]["visible_in_creation"] is False
+        try:
+            await manager.async_done(occ["occurrence_id"], "luca", True)
+            raise AssertionError("proprietario non destinatario doveva fallire")
+        except Exception as err:
+            assert "solo il destinatario" in str(err)
+        # Associazione gruppo + visibilità creazione da admin.
+        await manager.async_set_recipient_users(
+            "famiglia", ["luca", "giulia"], "luca", True
+        )
+        await manager.async_set_recipient_visibility(
+            "famiglia", False, "luca", True
+        )
+        listed = await manager.async_list("giulia", False)
+        catalog = {c["id"]: c for c in listed["notify_services"]}
+        assert catalog["famiglia"]["user_ids"] == ["luca", "giulia"]
+        assert catalog["famiglia"]["visible_in_creation"] is False
+        assert listed["reminders"][0]["is_recipient"] is True
+        assert len(listed["occurrences"]) == 1
+        done = await manager.async_done(occ["occurrence_id"], "giulia", False)
+        assert done["status"] == "done" and done["resolved_by"] == "giulia"
+
+    asyncio.run(scenario())

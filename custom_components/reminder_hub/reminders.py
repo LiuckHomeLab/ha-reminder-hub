@@ -34,6 +34,14 @@ MAX_TIMES = 8
 MAX_HISTORY = 500
 # Retry consegna notify: attesa crescente, poi tetto a 15 minuti.
 NOTIFY_RETRY_DELAYS_SECONDS = (30, 60, 120, 300, 600, 900)
+# Servizi notify di sistema/non personali: in Gestione stanno in
+# "Altri servizi" (avanzate), non tra telefoni e gruppi.
+SYSTEM_NOTIFY_SERVICES = frozenset({
+    "notify",
+    "persistent_notification",
+    "send_message",
+    "google_assistant_sdk_custom",
+})
 
 
 def notify_retry_delay_seconds(retry_count: int) -> int:
@@ -140,6 +148,81 @@ def recipient_label(service: Any, known_name: Any = None) -> str:
             return f"Telefono ({words[0].upper()})"
         return " ".join(w.capitalize() for w in words) or "Telefono"
     return " ".join(w.capitalize() for w in name.split("_") if w) or "Destinatario"
+
+
+def recipient_kind(service: Any) -> str:
+    """Tipo destinatario: phone (persona automatica), group, other."""
+    name = str(service or "").strip().lower().removeprefix("notify.")
+    if name.startswith("mobile_app_"):
+        return "phone"
+    if name in SYSTEM_NOTIFY_SERVICES:
+        return "other"
+    return "group"
+
+
+def normalize_recipient_users(value: Any) -> dict[str, list[str]]:
+    """Associazioni gruppo/servizio -> user_id, salvate in Reminder Hub.
+
+    I telefoni non si associano a mano: la persona si ricava dal
+    dispositivo. Qui restano solo gruppi e servizi avanzati.
+    """
+    if not isinstance(value, dict):
+        return {}
+    out: dict[str, list[str]] = {}
+    for raw_service, raw_users in value.items():
+        service = str(raw_service or "").strip().lower().removeprefix("notify.")
+        if not _SERVICE_RE.match(service) or recipient_kind(service) == "phone":
+            continue
+        users: list[str] = []
+        if isinstance(raw_users, (list, tuple)):
+            for raw_user in raw_users:
+                user_id = str(raw_user or "").strip()
+                if user_id and user_id not in users:
+                    users.append(user_id)
+        if users:
+            out[service] = users[:50]
+    return out
+
+
+def normalize_recipient_visibility(value: Any) -> dict[str, bool]:
+    """Visibilità in creazione per destinatario (override salvati)."""
+    if not isinstance(value, dict):
+        return {}
+    out: dict[str, bool] = {}
+    for raw_service, visible in value.items():
+        service = str(raw_service or "").strip().lower().removeprefix("notify.")
+        if _SERVICE_RE.match(service) and isinstance(visible, bool):
+            out[service] = visible
+    return out
+
+
+def recipient_visible_in_creation(service: Any, overrides: Any = None) -> bool:
+    """Default: telefoni/gruppi visibili, servizi tecnici nascosti."""
+    name = str(service or "").strip().lower().removeprefix("notify.")
+    stored = normalize_recipient_visibility(overrides)
+    if name in stored:
+        return stored[name]
+    return recipient_kind(name) != "other"
+
+
+def effective_recipient_user_ids(
+    reminder: dict, catalog: dict[str, dict] | None
+) -> list[str]:
+    """Utenti destinatari effettivi dai servizi scelti nel promemoria."""
+    out: list[str] = []
+    for service in reminder.get("recipients") or []:
+        entry = (catalog or {}).get(service) or {}
+        for user_id in entry.get("user_ids") or []:
+            user_id = str(user_id)
+            if user_id and user_id not in out:
+                out.append(user_id)
+    return out
+
+
+def is_recipient(
+    reminder: dict, user_id: str | None, catalog: dict[str, dict] | None = None
+) -> bool:
+    return bool(user_id) and user_id in effective_recipient_user_ids(reminder, catalog)
 
 
 def reminder_times(reminder: dict) -> list[str]:
@@ -263,23 +346,28 @@ def _visibility(reminder: dict) -> str:
     return LEGACY_VISIBILITIES.get(value, value)
 
 
-def is_participant(reminder: dict, user_id: str | None) -> bool:
-    """Proprietario sempre; all = tutti gli autenticati; private = solo proprietario."""
-    if user_id and reminder.get("owner_id") == user_id:
+def can_manage_view(reminder: dict, user_id: str | None) -> bool:
+    """Gestione: privato solo proprietario; tutti ogni autenticato."""
+    if not user_id:
+        return False
+    if reminder.get("owner_id") == user_id:
         return True
-    visibility = _visibility(reminder)
-    if visibility == "all":
-        return True
-    return False
+    return _visibility(reminder) == "all"
 
 
 def can_view(reminder: dict, user_id: str | None) -> bool:
-    return is_participant(reminder, user_id)
+    """Compatibilità: vista Gestione (non la vista personale)."""
+    return can_manage_view(reminder, user_id)
 
 
-def can_confirm(reminder: dict, user_id: str | None) -> bool:
-    """Fatto/Rimanda/Salta: solo partecipanti (privata = proprietario)."""
-    return is_participant(reminder, user_id)
+def can_confirm(
+    reminder: dict, user_id: str | None, catalog: dict[str, dict] | None = None
+) -> bool:
+    """Fatto/Rimanda/Salta: solo destinatario effettivo.
+
+    Proprietario, admin e visibilità Tutti non danno bypass.
+    """
+    return is_recipient(reminder, user_id, catalog)
 
 
 def can_edit(reminder: dict, user_id: str | None, is_admin: bool) -> bool:

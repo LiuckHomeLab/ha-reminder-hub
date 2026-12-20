@@ -1,7 +1,8 @@
-// Reminder Hub Panel v0.1.7
+// Reminder Hub Panel v0.1.8
 // Editor in modale, destinatari a tendina con nomi leggibili, più orari
 // nello stesso promemoria con conferma separata per occorrenza.
-// Visibilità: Privato (solo proprietario) oppure Tutti. Niente altro.
+// Oggi/Prossimi/Fatti solo destinatario; Gestione ⚙️ separata.
+// Telefoni: persona automatica. Gruppi: persone associate qui.
 const ICONS = ["🔔","💊","☀️","💧","🐱","🐶","🗑️","🧺","🛒","📅","🏠","🚗","🌱","💡","📞","✉️","🎂","🏋️","📚","🧹"];
 const DAYS = ["L","M","M","G","V","S","D"];
 const RECURRENCES = [
@@ -46,7 +47,8 @@ const recipientFallbackName = (service) => {
 class ReminderHubPanel extends HTMLElement {
   constructor(){
     super(); this.attachShadow({mode:"open"});
-    this._tab="today"; this._data=null; this._edit=null; this._error="";
+    this._tab="today"; this._view="monitor"; this._manageTab="reminders";
+    this._data=null; this._edit=null; this._error="";
     this._recipientsOpen=false; this._focusEditor=false;
     this._onKeydown=(ev)=>{
       if(ev.key!=="Escape" || !this._edit) return;
@@ -81,13 +83,17 @@ class ReminderHubPanel extends HTMLElement {
   _recipientOptions(){
     const raw=this._data?.notify_services||[];
     const options=raw.map(item=>typeof item==="string"
-      ? {id:item,name:recipientFallbackName(item),service:`notify.${item}`}
-      : {id:item.id,name:item.name||recipientFallbackName(item.id),service:item.service||`notify.${item.id}`});
+      ? {id:item,name:recipientFallbackName(item),service:`notify.${item}`,kind:item.startsWith("mobile_app_")?"phone":"group",people:[],user_ids:[]}
+      : {id:item.id,name:item.name||recipientFallbackName(item.id),service:item.service||`notify.${item.id}`,
+         kind:item.kind||(item.id.startsWith("mobile_app_")?"phone":"group"),
+         people:item.people||[],user_ids:item.user_ids||[],automatic:Boolean(item.automatic),available:item.available!==false,
+         visible_in_creation:item.visible_in_creation!==undefined?Boolean(item.visible_in_creation):item.kind!=="other"});
     // Destinatari già salvati ma servizio temporaneamente assente: restano visibili.
     for(const id of this._edit?.recipients||[]){
-      if(!options.some(o=>o.id===id)) options.push({id,name:recipientFallbackName(id),service:`notify.${id}`});
+      if(!options.some(o=>o.id===id)) options.push({id,name:recipientFallbackName(id),service:`notify.${id}`,kind:id.startsWith("mobile_app_")?"phone":"group",people:[],user_ids:[]});
     }
-    return options.sort((a,b)=>a.name.localeCompare(b.name,"it")||a.id.localeCompare(b.id));
+    const order={phone:0,group:1,other:2};
+    return options.sort((a,b)=>(order[a.kind]??3)-(order[b.kind]??3)||a.name.localeCompare(b.name,"it")||a.id.localeCompare(b.id));
   }
   _blank(){
     return {title:"",message:"",icon:"🔔",enabled:true,time:"09:00",times:["09:00"],recurrence:"daily",days:[0,1,2,3,4,5,6],
@@ -95,19 +101,95 @@ class ReminderHubPanel extends HTMLElement {
       start_date:"",end_date:"",recipients:[],visibility:"all",require_confirmation:true,
       allow_snooze:true,snooze_minutes:60,insist_enabled:false,insist_every_minutes:30,insist_max:3};
   }
+  _recipientNames(r){
+    const options=new Map(this._recipientOptions().map(o=>[o.id,o.name]));
+    return (r.recipients||[]).map(id=>options.get(id)||recipientFallbackName(id));
+  }
+  _peopleChips(people,current=true){
+    return (people||[]).length
+      ? people.map(person=>`<span class="tag">👤 ${esc(person.name)}${current&&person.id===this._data?.current_user_id?" · tu":""}</span>`).join(" ")
+      : `<span class="tag">Nessuna persona</span>`;
+  }
+  _targetHtml(option){
+    const people=this._data?.people||[];
+    const selected=new Set(option.user_ids||[]);
+    const canManage=Boolean(this._data?.can_manage_recipients);
+    const icon=option.kind==="phone"?"📱":option.kind==="group"?"👥":"⚠️";
+    let note="", controls="";
+    if(option.kind==="phone"){
+      note=option.people?.length
+        ? "Persona riconosciuta automaticamente dal telefono."
+        : "Persona non riconosciuta: collega il telefono alla persona in Home Assistant.";
+    } else if(option.kind==="group"){
+      note=selected.size
+        ? "Persone associate in Reminder Hub."
+        : "⚠️ Associa le persone: finché è vuoto, nessuno lo vede in Oggi né può confermarlo.";
+    } else {
+      note=selected.size
+        ? "Servizio avanzato con persone associate."
+        : "Servizio non personale: senza persone, nessuno lo vede in Oggi né può confermarlo.";
+    }
+    const visibilityControl=`<div class="switch"><div><b>Visibile in creazione</b>
+      <div class="small">Compare nella tendina destinatari del nuovo promemoria.</div></div>
+      <button class="toggle ${option.visible_in_creation?"on":""}" data-act="recipient-visibility" data-service="${esc(option.id)}"
+        aria-pressed="${Boolean(option.visible_in_creation)}" aria-label="Visibile in creazione ${esc(option.name)}" ${canManage?"":"disabled"}></button></div>`;
+    if(option.kind!=="phone" && canManage){
+      controls=`<div class="people-picker" aria-label="Persone associate a ${esc(option.name)}">
+        ${people.map(person=>`<button class="chip ${selected.has(person.id)?"on":""}" data-act="associate" data-service="${esc(option.id)}" data-id="${esc(person.id)}" aria-pressed="${selected.has(person.id)}">${esc(person.name)}</button>`).join("")}
+      </div>`;
+    } else if(option.kind!=="phone"){
+      controls=`<div class="small">Associazione modificabile da un amministratore.</div>`;
+    }
+    return `<div class="item"><div class="icon">${icon}</div><div class="grow">
+      <div class="title">${esc(option.name)} ${option.people?.length?'<span class="state done">✓</span>':'<span class="state due">Da associare</span>'}</div>
+      <div class="small">${esc(option.service)}${option.available===false?" · servizio non disponibile ora":""}</div>
+      <div class="small">${note}</div>
+      <div class="occ-row">${this._peopleChips(option.people)}</div>
+      ${visibilityControl}
+      ${controls}
+    </div></div>`;
+  }
   _render(){
     const data=this._data, open=this._openOccurrences();
     const reminders=data?.reminders||[];
+    const personal=reminders.filter(r=>r.is_recipient);
+    const managed=reminders.filter(r=>r.can_manage);
     const today=new Date().toDateString();
     const doneToday=(data?.occurrences||[]).filter(o=>o.status==="done"&&o.resolved_at&&new Date(o.resolved_at).toDateString()===today);
     let listHtml="";
-    if(this._tab==="done"){
+    if(this._view==="manage" && this._manageTab==="targets"){
+      const options=this._recipientOptions();
+      const main=options.filter(o=>o.kind!=="other");
+      const other=options.filter(o=>o.kind==="other");
+      listHtml=`<p class="muted">I telefoni seguono automaticamente la persona. Per i gruppi scegli qui chi ne fa parte.</p>`
+        + (main.length?main.map(o=>this._targetHtml(o)).join(""):`<p class="muted">Nessun telefono o gruppo disponibile.</p>`)
+        + (other.length?`<details class="advanced"><summary>Altri servizi non personali (${other.length})</summary>${other.map(o=>this._targetHtml(o)).join("")}</details>`:"");
+    } else if(this._view==="manage"){
+      listHtml=managed.length?managed.map(r=>{
+        const vis=r.visibility==="private"?"🔒 Privato":"🌐 Tutti";
+        const names=this._recipientNames(r);
+        const warn=!(r.recipients||[]).length
+          ? "⚠️ nessun destinatario"
+          : !(r.recipient_people||[]).length
+            ? "⚠️ nessuna persona associata ai destinatari"
+            : "";
+        return `<div class="item"><div class="icon">${esc(r.icon)}</div><div class="grow">
+          <div class="title">${esc(r.title)}</div>
+          <div class="small">${recurrenceLabel(r)} · ${reminderTimes(r).map(esc).join(" · ")} · ${vis}</div>
+          <div class="small">Destinatari: ${names.length?names.map(esc).join(", "):"nessuno"}${warn?` · ${warn}`:""}</div>
+          <div class="occ-row">${this._peopleChips(r.recipient_people)}</div>
+        </div>
+        <span class="state later">${r.enabled?fmtWhen(r.next_at):"Disattivo"}</span>
+        ${r.can_edit?`<button class="ghost" data-act="edit" data-id="${r.reminder_id}">Modifica</button>`:""}
+        ${r.can_delete?`<button class="danger" data-act="delete" data-id="${r.reminder_id}">Elimina</button>`:""}
+        </div>`;
+      }).join(""):`<p class="muted">Nessun promemoria da gestire.</p>`;
+    } else if(this._tab==="done"){
       const hist=(data?.history||[]).filter(h=>["done","skipped","auto_deleted_after_send","auto_deleted_after_done"].includes(h.event));
       listHtml = hist.length ? hist.map(h=>`<div class="item"><div class="icon">✓</div><div class="grow"><div class="title">${esc(h.title)}</div><div class="small">${esc(h.event)} · ${fmtWhen(h.at)}</div></div></div>`).join("")
         : `<p class="muted">Nessun promemoria fatto.</p>`;
     } else {
-      const items = reminders.filter(r=>{
-        if(this._tab==="all") return true;
+      const items = personal.filter(r=>{
         if(this._tab==="upcoming") return r.enabled;
         return r.enabled && (open.some(o=>o.reminder_id===r.reminder_id) || (r.next_at && new Date(r.next_at).toDateString()===today) || doneToday.some(o=>o.reminder_id===r.reminder_id));
       });
@@ -119,8 +201,6 @@ class ReminderHubPanel extends HTMLElement {
         const state = occs.length ? `<span class="state due">${occs.length} da fare</span>`
           : dones.length ? `<span class="state done">✓ Fatto</span>`
           : `<span class="state later">${r.enabled?fmtWhen(r.next_at):"Disattivo"}</span>`;
-        const vis = r.visibility==="private" ? "🔒 Privato" : "🌐 Tutti";
-        const noRecip = !(r.recipients||[]).length ? ` · ⚠️ nessun destinatario` : "";
         const occRows = occs.map(occ=>`<div class="occ-row">
             <span class="state due">${occ.status==="snoozed"?"Rimandato":"Da fare"} · ${fmtWhen(occ.scheduled_at)}</span>
             ${r.can_confirm?`<span class="occ-actions"><button data-act="done" data-id="${occ.occurrence_id}">Fatto</button>${r.allow_snooze?`<button class="ghost" data-act="snooze" data-id="${occ.occurrence_id}">Rimanda</button>`:""}</span>`:""}
@@ -128,12 +208,12 @@ class ReminderHubPanel extends HTMLElement {
         const doneRows = dones.map(done=>`<div class="occ-row"><span class="state done">✓ Fatto · ${fmtWhen(done.scheduled_at)}</span></div>`).join("");
         return `<div class="item"><div class="icon">${esc(r.icon)}</div><div class="grow">
           <div class="title">${esc(r.title)}</div>
-          <div class="small">${recurrenceLabel(r)} · ${reminderTimes(r).map(esc).join(" · ")} · ${vis}${noRecip}</div>
+          <div class="small">${recurrenceLabel(r)} · ${reminderTimes(r).map(esc).join(" · ")}</div>
+          <div class="occ-row">${this._peopleChips(r.recipient_people)}</div>
           ${occRows}${doneRows}</div>
           ${state}
-          ${r.can_edit?`<button class="ghost" data-act="edit" data-id="${r.reminder_id}">Modifica</button>`:""}
         </div>`;
-      }).join("") : `<p class="muted">Nessun promemoria qui.</p>`;
+      }).join("") : `<p class="muted">Nessun promemoria per te qui.</p>`;
     }
     this.shadowRoot.innerHTML=`<style>
       :host{display:block;background:#0b0f14;color:#f4f7fa;font-family:Inter,system-ui,sans-serif;min-height:100%}
@@ -157,6 +237,12 @@ class ReminderHubPanel extends HTMLElement {
       .done{background:#123d2b;color:#63e6a4}.later{background:#26344a;color:#b9c9dc}
       .occ-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:9px}
       .occ-actions{display:inline-flex;gap:7px;flex-wrap:wrap}.occ-actions button{padding:7px 12px}
+      .head-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+      .gear{width:48px;height:48px;padding:0;display:grid;place-items:center;background:#1b2633;color:#fff;border:1px solid #2b3a4a;font-size:23px}
+      .people-picker{display:flex;gap:8px;flex-wrap:wrap;margin-top:11px}
+      .advanced{margin-top:16px;border:1px solid #3a2d16;border-radius:16px;padding:12px;background:#171208}
+      .advanced summary{cursor:pointer;font-weight:850;color:#ffb86b}
+      .manage-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.manage-head h2{margin:0;flex:1}
       .error{background:#4a1717;border:1px solid #8a2b2b;padding:12px;border-radius:14px;margin-top:14px}
       label{display:block;font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:#91a5ba;font-weight:850;margin:16px 0 7px}
       input,select,textarea{width:100%;background:#0e1621;border:1px solid #2a3a4f;color:#fff;border-radius:13px;padding:12px;font:inherit;font-size:16px}
@@ -199,22 +285,34 @@ class ReminderHubPanel extends HTMLElement {
       </nav>
       <header class="top"><div class="brand"><div class="logo">🔔</div><div>
         <h1 style="margin:0">Reminder Hub</h1></div></div>
-        <button data-act="new">＋ Nuovo promemoria</button></header>
+        <div class="head-actions">
+          <button data-act="new">＋ Nuovo promemoria</button>
+          <button class="gear" data-act="manage" aria-label="Apri Gestione" title="Gestione">⚙️</button>
+        </div></header>
       ${this._error&&!this._edit?`<div class="error">${esc(this._error)}</div>`:""}
-      <section class="card">
-        <div class="tabs">${[["today","Oggi"],["upcoming","Prossimi"],["all","Tutti"],["done","Fatti"]].map(([k,l])=>`<button class="chip ${this._tab===k?"on":""}" data-act="tab" data-id="${k}">${l}</button>`).join("")}</div>
+      ${this._view==="manage"?`<section class="card" aria-label="Gestione Reminder Hub">
+        <div class="manage-head"><button class="ghost" data-act="monitor" aria-label="Torna ai promemoria">←</button>
+          <h2>⚙️ Gestione</h2></div>
+        <div class="small">Separata dai promemoria destinati a te.</div>
+        <div class="tabs">${[["reminders","Promemoria"],["targets","Destinatari"]].map(([k,l])=>`<button class="chip ${this._manageTab===k?"on":""}" data-act="manage-tab" data-id="${k}">${l}</button>`).join("")}</div>
         ${listHtml}
-      </section>
+      </section>`:`<section class="card">
+        <div class="tabs">${[["today","Oggi"],["upcoming","Prossimi"],["done","Fatti"]].map(([k,l])=>`<button class="chip ${this._tab===k?"on":""}" data-act="tab" data-id="${k}">${l}</button>`).join("")}</div>
+        <div class="small">Solo promemoria destinati a te, anche se creati da altri.</div>
+        ${listHtml}
+      </section>`}
       ${this._edit?this._editorHtml():""}
     </main>`;
-    this.shadowRoot.querySelectorAll("[data-act]").forEach(el=>el.addEventListener("click",()=>this._action(el.dataset.act,el.dataset.id)));
+    this.shadowRoot.querySelectorAll("[data-act]").forEach(el=>el.addEventListener("click",()=>this._action(el.dataset.act,el.dataset.id,el.dataset)));
     this._syncMenu();
     if(this._edit) this._bindEditor();
   }
   _editorHtml(){
-    const r=this._edit, options=this._recipientOptions();
+    const r=this._edit, allOptions=this._recipientOptions();
     const recip=new Set(r.recipients||[]);
-    const chosen=options.filter(o=>recip.has(o.id));
+    const options=allOptions.filter(o=>o.visible_in_creation||recip.has(o.id));
+    const chosen=allOptions.filter(o=>recip.has(o.id));
+    const derivedPeople=[...new Map(chosen.flatMap(o=>o.people||[]).map(person=>[person.id,person])).values()];
     const times=reminderTimes(r);
     const extra = {
       monthly:["Giorno del mese","f-monthday",r.month_day||1,1,31],
@@ -250,12 +348,12 @@ class ReminderHubPanel extends HTMLElement {
       ${extra?`<label>${extra[0]}</label><input id="${extra[1]}" type="number" min="${extra[3]}" max="${extra[4]}" value="${extra[2]}">`:""}
       <div class="row"><div><label>Inizio (opzionale)</label><input id="f-start" type="date" value="${esc(r.start_date||"")}"></div>
       <div><label>Fine (opzionale)</label><input id="f-end" type="date" value="${esc(r.end_date||"")}"></div></div>
-      <label>Chi può vederlo</label>
+      <label>Chi può vederlo in Gestione</label>
       <div class="seg">
         <button class="chip ${r.visibility==="private"?"on":""}" data-vis="private">🔒 Privato</button>
         <button class="chip ${r.visibility==="all"?"on":""}" data-vis="all">🌐 Tutti</button>
       </div>
-      <div class="small">Privato: solo tu. Tutti: ogni utente di casa vede e può confermare.</div>
+      <div class="small">Privato: in Gestione solo tu. Tutti: ogni utente di casa lo vede in Gestione. In Oggi compare solo ai destinatari.</div>
       <label>Destinatari notifica</label>
       <div class="dropdown">
         <button class="drop-btn" data-recipients-toggle aria-haspopup="listbox" aria-expanded="${this._recipientsOpen}">
@@ -264,11 +362,11 @@ class ReminderHubPanel extends HTMLElement {
         </button>
         ${this._recipientsOpen?`<div class="menu-list" role="listbox" aria-multiselectable="true">
           ${options.length?options.map(o=>`<button class="opt ${recip.has(o.id)?"sel":""}" data-recip="${esc(o.id)}" role="option" aria-selected="${recip.has(o.id)}">
-            <span><span class="opt-name">${esc(o.name)}</span><span class="sub" style="display:block">${esc(o.service)}</span></span>
+            <span><span class="opt-name">${o.kind==="phone"?"📱":o.kind==="group"?"👥":"⚠️"} ${esc(o.name)}</span><span class="sub" style="display:block">${esc(o.service)} · ${(o.people||[]).length?o.people.map(person=>esc(person.name)).join(", "):"nessuna persona associata"}</span></span>
             <span class="check">✓</span></button>`).join(""):`<div class="opt">Nessun destinatario disponibile</div>`}
         </div>`:""}
       </div>
-      <div class="small">Tocca per aggiungere o togliere un destinatario. Senza destinatari la notifica non parte.</div>
+      <div class="small">Vedono in Oggi e possono premere Fatto/Rimanda: <b>${derivedPeople.length?derivedPeople.map(person=>esc(person.name)).join(", "):"nessuno"}</b>. I telefoni seguono la persona; i gruppi si associano in Gestione ⚙️ → Destinatari.</div>
       <div style="margin-top:10px">
       ${[["require_confirmation","Richiedi conferma","Pulsante Fatto nella notifica"],
          ["allow_snooze","Consenti rimanda","Pulsante Rimanda nella notifica"],
@@ -395,13 +493,28 @@ class ReminderHubPanel extends HTMLElement {
       insist_max:Number(r.insist_max||3),
     };
   }
-  async _action(act,id){
+  async _action(act,id,dataset={}){
     try{
       if(act==="menu"){
         this.dispatchEvent(new CustomEvent("hass-toggle-menu",{bubbles:true,composed:true}));
         return;
       }
-      if(act==="tab"){ this._tab=id; this._render(); return; }
+      if(act==="tab"){ this._tab=id; this._view="monitor"; this._render(); return; }
+      if(act==="manage"){ this._view="manage"; this._render(); return; }
+      if(act==="monitor"){ this._view="monitor"; this._render(); return; }
+      if(act==="manage-tab"){ this._manageTab=id; this._view="manage"; this._render(); return; }
+      if(act==="recipient-visibility"){
+        const option=this._recipientOptions().find(o=>o.id===dataset.service);
+        await this._hass.callWS({type:"reminder_hub/recipient_visibility",service:dataset.service,visible:!option?.visible_in_creation});
+        await this._load(); return;
+      }
+      if(act==="associate"){
+        const option=this._recipientOptions().find(o=>o.id===dataset.service);
+        const selected=new Set(option?.user_ids||[]);
+        if(selected.has(id)) selected.delete(id); else selected.add(id);
+        await this._hass.callWS({type:"reminder_hub/recipient_users",service:dataset.service,user_ids:[...selected]});
+        await this._load(); return;
+      }
       if(act==="new"){ this._edit=this._blank(); this._error=""; this._recipientsOpen=false; this._focusEditor=true; this._render(); return; }
       if(act==="edit"){
         const reminder=this._reminder(id);
@@ -430,5 +543,5 @@ class ReminderHubPanel extends HTMLElement {
     }catch(e){ this._error=e?.message||String(e); this._render(); }
   }
 }
-const PANEL_TAG = "reminder-hub-panel-0-1-7";
+const PANEL_TAG = "reminder-hub-panel-0-1-8";
 if (!customElements.get(PANEL_TAG)) customElements.define(PANEL_TAG, ReminderHubPanel);

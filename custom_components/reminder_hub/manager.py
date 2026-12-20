@@ -2,7 +2,11 @@
 
 Regole:
 - nessun destinatario di default: senza destinatari il promemoria resta
-  visibile in pannello/card ma non invia notifiche (stato dichiarato);
+  in Gestione ma non invia notifiche e non compare nelle viste personali;
+- Oggi/Prossimi/Fatti e Fatto/Rimanda/Salta sono solo del destinatario
+  effettivo: telefoni associati automaticamente alla persona, gruppi e
+  servizi avanzati associati alle persone in Reminder Hub (Gestione);
+  proprietario/admin/Tutti non danno bypass alla conferma;
 - catch-up dopo spegnimento HA: solo occorrenze delle ultime
   ``catch_up_hours`` (default 12), le più vecchie finiscono in storico
   come "missed" senza tempesta di notifiche;
@@ -41,10 +45,16 @@ from .reminders import (
     can_confirm,
     can_delete,
     can_edit,
-    can_view,
+    can_manage_view,
     group_key,
     next_occurrence,
+    effective_recipient_user_ids,
+    is_recipient,
+    normalize_recipient_users,
+    normalize_recipient_visibility,
+    recipient_visible_in_creation,
     normalize_reminder,
+    recipient_kind,
     recipient_label,
     reminder_times,
     notify_retry_delay_seconds,
@@ -136,6 +146,10 @@ class ReminderHubManager:
                 "reminders": data.get("reminders") if isinstance(data.get("reminders"), dict) else {},
                 "occurrences": data.get("occurrences") if isinstance(data.get("occurrences"), dict) else {},
                 "history": data.get("history") if isinstance(data.get("history"), list) else [],
+                "recipient_users": normalize_recipient_users(data.get("recipient_users")),
+                "recipient_visibility": normalize_recipient_visibility(
+                    data.get("recipient_visibility")
+                ),
             }
         return self._data
 
@@ -156,64 +170,244 @@ class ReminderHubManager:
         })
 
     # ------------------------------------------------------------ CRUD
+    async def _people(self) -> dict[str, dict[str, Any]]:
+        """Utenti autenticabili con nome persona quando disponibile."""
+        people: dict[str, dict[str, Any]] = {}
+        try:
+            users = await self.hass.auth.async_get_users()
+        except Exception:  # noqa: BLE001
+            users = []
+        for user in users or []:
+            if getattr(user, "system_generated", False):
+                continue
+            if not getattr(user, "is_active", True):
+                continue
+            people[user.id] = {
+                "id": user.id,
+                "name": (getattr(user, "name", None) or "Utente").strip(),
+                "is_admin": bool(getattr(user, "is_admin", False)),
+            }
+        # Nome e tracker dalla persona collegata all'utente.
+        try:
+            states = self.hass.states.async_all("person")
+        except Exception:  # noqa: BLE001
+            states = []
+        for state in states or []:
+            attrs = state.attributes or {}
+            user_id = attrs.get("user_id")
+            if not user_id:
+                continue
+            person = people.setdefault(user_id, {
+                "id": user_id, "name": "Utente", "is_admin": False,
+            })
+            friendly = str(attrs.get("friendly_name") or "").strip()
+            if friendly:
+                person["name"] = friendly
+            person["person_entity"] = state.entity_id
+            person["device_trackers"] = list(attrs.get("device_trackers") or [])
+        return people
+
+    def _device_maps(self):
+        """Mappe dispositivo per riconoscere telefono -> persona."""
+        devices: dict[str, Any] = {}
+        slug_to_device: dict[str, str] = {}
+        entity_device: dict[str, str] = {}
+        try:
+            from homeassistant.helpers import device_registry as dr
+            from homeassistant.helpers import entity_registry as er
+            from homeassistant.util import slugify
+
+            for device in dr.async_get(self.hass).devices.values():
+                devices[device.id] = device
+                for candidate in (device.name_by_user, device.name, device.model):
+                    if candidate:
+                        slug_to_device.setdefault(slugify(str(candidate)), device.id)
+            for entry in er.async_get(self.hass).entities.values():
+                if entry.device_id:
+                    entity_device[entry.entity_id] = entry.device_id
+        except Exception:  # noqa: BLE001 - riconoscimento best effort
+            _LOGGER.debug("Registri dispositivi non disponibili", exc_info=True)
+        return devices, slug_to_device, entity_device
+
+    async def _recipient_catalog(
+        self, data: dict[str, Any]
+    ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        """Catalogo destinatari con persone effettive.
+
+        Telefono: persona automatica da dispositivo/tracker, nessuna
+        associazione manuale. Gruppo/servizio avanzato: persone
+        associate in Reminder Hub (``recipient_users`` nello store).
+        """
+        people = await self._people()
+        devices, slug_to_device, entity_device = self._device_maps()
+        # device_id -> user_id dai tracker della persona.
+        device_user: dict[str, str] = {}
+        for user_id, person in people.items():
+            for tracker in person.get("device_trackers") or []:
+                device_id = entity_device.get(tracker)
+                if device_id:
+                    device_user.setdefault(device_id, user_id)
+        stored = normalize_recipient_users(data.get("recipient_users"))
+        visibility = normalize_recipient_visibility(data.get("recipient_visibility"))
+        services = self.hass.services.async_services().get("notify", {})
+        # Servizi salvati nei promemoria/associazioni ma temporaneamente
+        # assenti restano nel catalogo, così permessi e UI non li perdono.
+        service_names = set(services.keys()) | set(stored.keys())
+        for reminder in data["reminders"].values():
+            service_names.update(reminder.get("recipients") or [])
+        catalog: list[dict[str, Any]] = []
+        for service in sorted(service_names):
+            kind = recipient_kind(service)
+            device_id = None
+            display = None
+            user_ids: list[str] = []
+            if kind == "phone":
+                suffix = service[len("mobile_app_"):]
+                device_id = slug_to_device.get(suffix)
+                device = devices.get(device_id) if device_id else None
+                if device is not None:
+                    display = (device.name_by_user or device.name or "").strip() or None
+                    user_id = device_user.get(device.id)
+                    if user_id:
+                        user_ids = [user_id]
+                if not user_ids:
+                    # Fallback: nome persona contenuto in nome telefono/servizio.
+                    haystack = f"{display or ''} {suffix.replace('_', ' ')}".lower()
+                    for user_id, person in people.items():
+                        first = str(person.get("name") or "").split()[0].lower() if person.get("name") else ""
+                        if first and first in haystack:
+                            user_ids = [user_id]
+                            break
+            else:
+                user_ids = [u for u in stored.get(service, []) if u in people]
+            catalog.append({
+                "id": service,
+                "name": recipient_label(service, display),
+                "service": f"notify.{service}",
+                "kind": kind,
+                "automatic": kind == "phone",
+                "visible_in_creation": recipient_visible_in_creation(service, visibility),
+                "available": service in services,
+                "device_id": device_id,
+                "user_ids": user_ids,
+                "people": [
+                    {"id": u, "name": people[u]["name"]}
+                    for u in user_ids if u in people
+                ],
+            })
+        catalog.sort(key=lambda item: (
+            {"phone": 0, "group": 1, "other": 2}.get(item["kind"], 3),
+            item["name"].lower(), item["id"],
+        ))
+        return catalog, {item["id"]: item for item in catalog}, people
+
     async def async_list(self, user_id: str | None, is_admin: bool) -> dict[str, Any]:
         async with self._lock:
             data = await self._loaded()
+            catalog, catalog_by_id, people = await self._recipient_catalog(data)
             now = dt_util.now()
             reminders = []
             for reminder in data["reminders"].values():
-                if not can_view(reminder, user_id):
+                manage = can_manage_view(reminder, user_id)
+                recipient = is_recipient(reminder, user_id, catalog_by_id)
+                if not manage and not recipient:
                     continue
                 item = dict(reminder)
                 nxt = next_occurrence(reminder, now)
                 item["next_at"] = nxt.isoformat() if nxt else None
-                item["can_edit"] = can_edit(reminder, user_id, is_admin)
-                item["can_confirm"] = can_confirm(reminder, user_id)
-                item["can_delete"] = can_delete(reminder, user_id, is_admin)
+                item["can_manage"] = manage
+                item["is_recipient"] = recipient
+                item["recipient_user_ids"] = effective_recipient_user_ids(
+                    reminder, catalog_by_id
+                )
+                item["recipient_people"] = [
+                    {"id": u, "name": people[u]["name"]}
+                    for u in item["recipient_user_ids"] if u in people
+                ]
+                item["can_edit"] = manage and can_edit(reminder, user_id, is_admin)
+                item["can_confirm"] = recipient
+                item["can_delete"] = manage and can_delete(reminder, user_id, is_admin)
                 reminders.append(item)
-            visible_ids = {r["reminder_id"] for r in reminders}
+            # Occorrenze e storico: solo viste personali del destinatario.
+            personal_ids = {r["reminder_id"] for r in reminders if r["is_recipient"]}
             occurrences = [
                 dict(o) for o in data["occurrences"].values()
-                if o.get("reminder_id") in visible_ids
+                if o.get("reminder_id") in personal_ids
             ]
             occurrences.sort(key=lambda o: o.get("scheduled_at") or "")
             history = [
-                h for h in data["history"] if h.get("reminder_id") in visible_ids
+                h for h in data["history"] if h.get("reminder_id") in personal_ids
             ][-100:]
+            public_catalog = [
+                {k: v for k, v in item.items() if k != "device_id"}
+                for item in catalog
+            ]
             return {
                 "reminders": sorted(reminders, key=lambda r: (reminder_times(r)[0], r.get("title") or "")),
                 "occurrences": occurrences,
                 "history": list(reversed(history)),
-                "notify_services": self.notify_services(),
+                "notify_services": public_catalog,
+                "people": sorted(
+                    ({"id": p["id"], "name": p["name"]} for p in people.values()),
+                    key=lambda p: p["name"].lower(),
+                ),
+                "current_user_id": user_id,
+                "can_manage_recipients": bool(is_admin and user_id),
                 "now": now.isoformat(),
             }
 
-    def notify_services(self) -> list[dict[str, str]]:
-        """Destinatari con nome leggibile e servizio tecnico secondario."""
-        services = self.hass.services.async_services().get("notify", {})
-        known: dict[str, str] = {}
-        try:
-            from homeassistant.helpers import device_registry as dr
-            from homeassistant.util import slugify
+    async def async_set_recipient_users(
+        self, service: str, user_ids: Any, user_id: str | None, is_admin: bool
+    ) -> dict[str, Any]:
+        """Associa persone a un gruppo/servizio avanzato (solo admin).
 
-            for device in dr.async_get(self.hass).devices.values():
-                display = (device.name_by_user or device.name or "").strip()
-                if not display:
-                    continue
-                for candidate in (device.name_by_user, device.name, device.model):
-                    if candidate:
-                        known.setdefault(slugify(str(candidate)), display)
-        except Exception:  # noqa: BLE001 - i nomi sono solo presentazione
-            _LOGGER.debug("Nomi dispositivi non disponibili", exc_info=True)
-        out = []
-        for service in sorted(services.keys()):
-            suffix = service[len("mobile_app_"):] if service.startswith("mobile_app_") else ""
-            out.append({
-                "id": service,
-                "name": recipient_label(service, known.get(suffix)),
-                "service": f"notify.{service}",
-            })
-        return sorted(out, key=lambda item: (item["name"].lower(), item["id"]))
+        I telefoni sono esclusi: la persona è automatica.
+        """
+        if not user_id or not is_admin:
+            raise ReminderError("associazione destinatari riservata agli amministratori")
+        service = str(service or "").strip().lower().removeprefix("notify.")
+        if recipient_kind(service) == "phone":
+            raise ReminderError("i telefoni seguono automaticamente la persona")
+        async with self._lock:
+            data = await self._loaded()
+            people = await self._people()
+            chosen: list[str] = []
+            if isinstance(user_ids, (list, tuple)):
+                for raw in user_ids:
+                    candidate = str(raw or "").strip()
+                    if candidate in people and candidate not in chosen:
+                        chosen.append(candidate)
+            stored = normalize_recipient_users(data.get("recipient_users"))
+            if chosen:
+                stored[service] = chosen
+            else:
+                stored.pop(service, None)
+            data["recipient_users"] = stored
+            await self._save()
+            catalog, _, _ = await self._recipient_catalog(data)
+            entry = next((c for c in catalog if c["id"] == service), None)
+        self._notify_listeners()
+        return {"recipient": entry}
+
+    async def async_set_recipient_visibility(
+        self, service: str, visible: bool, user_id: str | None, is_admin: bool
+    ) -> dict[str, Any]:
+        """Mostra/nasconde un destinatario nella tendina di creazione."""
+        if not user_id or not is_admin:
+            raise ReminderError("visibilità destinatari riservata agli amministratori")
+        service = str(service or "").strip().lower().removeprefix("notify.")
+        if not service:
+            raise ReminderError("destinatario non valido")
+        async with self._lock:
+            data = await self._loaded()
+            stored = normalize_recipient_visibility(data.get("recipient_visibility"))
+            stored[service] = bool(visible)
+            data["recipient_visibility"] = stored
+            await self._save()
+            catalog, _, _ = await self._recipient_catalog(data)
+            entry = next((c for c in catalog if c["id"] == service), None)
+        self._notify_listeners()
+        return {"recipient": entry}
 
     async def async_save(self, payload: dict, user_id: str | None, is_admin: bool) -> dict:
         async with self._lock:
@@ -386,8 +580,9 @@ class ReminderHubManager:
             if occ is None:
                 raise ReminderError("occorrenza non trovata")
             reminder = data["reminders"].get(occ["reminder_id"], {})
-            if reminder and not trusted_action and not can_confirm(reminder, user_id):
-                raise ReminderError("non autorizzato a confermare questo promemoria")
+            _, catalog_by_id, _ = await self._recipient_catalog(data)
+            if not can_confirm(reminder, user_id, catalog_by_id):
+                raise ReminderError("solo il destinatario può confermare questo promemoria")
             occ["status"] = status
             occ["next_retry_at"] = None
             occ["resolved_at"] = _now_iso()
@@ -407,8 +602,9 @@ class ReminderHubManager:
             if occ is None:
                 raise ReminderError("occorrenza non trovata")
             reminder = data["reminders"].get(occ["reminder_id"], {})
-            if reminder and not trusted_action and not can_confirm(reminder, user_id):
-                raise ReminderError("non autorizzato a confermare questo promemoria")
+            _, catalog_by_id, _ = await self._recipient_catalog(data)
+            if not can_confirm(reminder, user_id, catalog_by_id):
+                raise ReminderError("solo il destinatario può rimandare questo promemoria")
             if not reminder.get("allow_snooze", True):
                 raise ReminderError("rimanda non consentito per questo promemoria")
             delay = int(minutes or reminder.get("snooze_minutes", 60))
@@ -702,67 +898,52 @@ class ReminderHubManager:
     @callback
     def _on_action(self, event: Event) -> None:
         action = str(event.data.get("action") or "")
+        if not (action.startswith(ACTION_DONE_PREFIX) or action.startswith(ACTION_SNOOZE_PREFIX)):
+            return
         user_id = event.context.user_id if event.context else None
-        # Senza user_id l'azione arriva dal dispositivo che ha ricevuto la
-        # notifica (destinatario scelto): fidata. Con user_id si applicano
-        # i permessi di conferma (privato/tutti).
-        trusted = user_id is None
-        if action.startswith(ACTION_DONE_PREFIX):
-            occ_id = action[len(ACTION_DONE_PREFIX):]
-            self.hass.async_create_task(
-                self._resolve(occ_id, "done", user_id, False, trusted_action=trusted)
-            )
-        elif action.startswith(ACTION_SNOOZE_PREFIX):
-            occ_id = action[len(ACTION_SNOOZE_PREFIX):]
-            self.hass.async_create_task(
-                self.async_snooze(occ_id, None, user_id, False, trusted_action=trusted)
-            )
+        device_id = event.data.get("device_id")
+        self.hass.async_create_task(self._async_notification_action(action, user_id, device_id))
+
+    async def _async_notification_action(self, action: str, user_id, device_id) -> None:
+        # Azione dalla notifica: vale solo se il dispositivo che l'ha
+        # premuta appartiene a un destinatario effettivo. Senza user_id
+        # si ricava la persona dal telefono; nessun bypass "fidato".
+        if not user_id and device_id:
+            async with self._lock:
+                data = await self._loaded()
+                catalog, _, _ = await self._recipient_catalog(data)
+            for entry in catalog:
+                if entry.get("device_id") == device_id and entry.get("user_ids"):
+                    user_id = entry["user_ids"][0]
+                    break
+        try:
+            if action.startswith(ACTION_DONE_PREFIX):
+                await self._resolve(action[len(ACTION_DONE_PREFIX):], "done", user_id, False)
+            else:
+                await self.async_snooze(action[len(ACTION_SNOOZE_PREFIX):], None, user_id, False)
+        except ReminderError as err:
+            _LOGGER.warning("Reminder Hub: azione notifica rifiutata: %s", err)
 
     # ------------------------------------------------------------ riepilogo
     async def async_summary(self) -> dict[str, Any]:
+        """Riepilogo condiviso: solo conteggi, nessun titolo personale."""
         async with self._lock:
             data = await self._loaded()
             now = dt_util.now()
-            open_occs = [
-                o for o in data["occurrences"].values()
+            due_count = sum(
+                1 for o in data["occurrences"].values()
                 if o.get("status") in OPEN_STATUSES
+                and o.get("reminder_id") in data["reminders"]
+            )
+            upcoming = [
+                nxt for reminder in data["reminders"].values()
+                if (nxt := next_occurrence(reminder, now)) is not None
             ]
-            upcoming = []
-            for reminder in data["reminders"].values():
-                if reminder.get("visibility") != "all":
-                    continue  # entità condivise: solo visibilità "tutti"
-                nxt = next_occurrence(reminder, now)
-                if nxt:
-                    upcoming.append((nxt, reminder))
-            upcoming.sort(key=lambda pair: pair[0])
-            next_item = None
-            if upcoming:
-                when, reminder = upcoming[0]
-                next_item = {
-                    "title": reminder["title"],
-                    "icon": reminder.get("icon"),
-                    "at": when.isoformat(),
-                    "reminder_id": reminder["reminder_id"],
-                }
-            due = []
-            for occ in open_occs:
-                reminder = data["reminders"].get(occ["reminder_id"], {})
-                if reminder.get("visibility") != "all":
-                    continue
-                due.append({
-                    "occurrence_id": occ["occurrence_id"],
-                    "title": reminder.get("title"),
-                    "icon": reminder.get("icon"),
-                    "scheduled_at": occ.get("scheduled_at"),
-                    "status": occ.get("status"),
-                })
             return {
-                "due_count": len(due),
-                "due": sorted(due, key=lambda d: d.get("scheduled_at") or ""),
-                "next": next_item,
+                "due_count": due_count,
+                "next_at": min(upcoming).isoformat() if upcoming else None,
                 "reminders_count": len(data["reminders"]),
             }
-
 
 def get_manager(hass: HomeAssistant) -> ReminderHubManager | None:
     return hass.data.get(DOMAIN, {}).get("manager")
