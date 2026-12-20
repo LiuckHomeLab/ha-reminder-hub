@@ -16,7 +16,7 @@ Promemoria configurabili da interfaccia per Home Assistant, senza automazioni sp
 - **Storico** eventi (creato, dovuto, notificato, fatto, rimandato, saltato, auto-eliminato).
 - **Entità riepilogo** `sensor.reminder_hub_prossimo` e `binary_sensor.reminder_hub_da_fare`: solo promemoria visibili a **Tutti** (i privati non compaiono in entità condivise).
 - **Servizi** `reminder_hub.done`, `reminder_hub.skip`, `reminder_hub.snooze` e `reminder_hub.import_reminders` (solo amministratori): crea/importa in blocco con risposta, validazione atomica e deduplica idempotente tramite `import_key` o `source_automation`+nome+orario; `update_existing` aggiorna invece di saltare.
-- **Recupero dopo riavvio**: occorrenze perse nelle ultime ore configurabili (default 12) vengono notificate; le più vecchie non generano tempeste di notifiche.
+- **Recupero dopo riavvio**: occorrenze perse nelle ultime ore configurabili (default 12) vengono notificate solo ad avvio completo di Home Assistant; se un servizio `notify.*` non è ancora registrato o un invio fallisce, retry con backoff (30 s → 15 min) solo verso i destinatari non raggiunti, senza segnare l'occorrenza come fatta finché la consegna non è completa. Le più vecchie non generano tempeste di notifiche.
 
 ## Migrazione manuale da automazioni
 
@@ -34,4 +34,4 @@ Manuale: copia `custom_components/reminder_hub` in `config/custom_components/`, 
 
 - Le azioni Fatto/Rimanda in notifica richiedono l'app Companion; senza, si conferma da pannello/card.
 - I destinatari sono servizi `notify.*`: scegli i telefoni coerenti con la visibilità (per un privato, il telefono del proprietario).
-- L'auto-eliminazione «dopo invio» scatta solo se la notifica parte verso almeno un destinatario esistente.
+- L'auto-eliminazione «dopo invio» scatta solo a consegna completa verso tutti i destinatari configurati.

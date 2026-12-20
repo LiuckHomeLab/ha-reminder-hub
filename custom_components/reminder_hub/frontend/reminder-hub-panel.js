@@ -1,4 +1,4 @@
-// Reminder Hub Panel v0.1.3 — promemoria configurabili da interfaccia.
+// Reminder Hub Panel v0.1.4 — promemoria configurabili da interfaccia.
 // Visibilità: Privato (solo proprietario) oppure Tutti. Niente altro.
 const ICONS = ["🔔","💊","☀️","💧","🐱","🐶","🗑️","🧺","🛒","📅","🏠","🚗","🌱","💡","📞","✉️","🎂","🏋️","📚","🧹"];
 const DAYS = ["L","M","M","G","V","S","D"];

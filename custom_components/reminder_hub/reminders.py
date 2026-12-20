@@ -31,6 +31,14 @@ ICONS = (
 _SERVICE_RE = re.compile(r"^[a-z0-9_]+$")
 MAX_REMINDERS = 200
 MAX_HISTORY = 500
+# Retry consegna notify: attesa crescente, poi tetto a 15 minuti.
+NOTIFY_RETRY_DELAYS_SECONDS = (30, 60, 120, 300, 600, 900)
+
+
+def notify_retry_delay_seconds(retry_count: int) -> int:
+    """Attesa prima del prossimo tentativo (retry_count parte da 1)."""
+    index = max(0, min(int(retry_count) - 1, len(NOTIFY_RETRY_DELAYS_SECONDS) - 1))
+    return NOTIFY_RETRY_DELAYS_SECONDS[index]
 
 
 class ReminderError(ValueError):

@@ -1,7 +1,7 @@
 """Costanti per Reminder Hub."""
 
 DOMAIN = "reminder_hub"
-VERSION = "0.1.3"
+VERSION = "0.1.4"
 FRONTEND_URL = "/reminder_hub"
 PANEL_URL_PATH = "reminder-hub"
 PANEL_ELEMENT = "reminder-hub-panel"

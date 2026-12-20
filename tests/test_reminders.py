@@ -18,6 +18,7 @@ can_confirm, can_delete, can_edit, can_view = (
 group_key = _mod.group_key
 next_occurrence, occurrences_between = _mod.next_occurrence, _mod.occurrences_between
 normalize_recipients, normalize_reminder = _mod.normalize_recipients, _mod.normalize_reminder
+notify_retry_delay_seconds = _mod.notify_retry_delay_seconds
 
 TZ = timezone.utc
 
@@ -128,3 +129,9 @@ def test_validation():
             raise AssertionError(f"doveva fallire: {payload}")
         except ReminderError:
             pass
+
+
+def test_notify_retry_backoff_capped():
+    assert [notify_retry_delay_seconds(n) for n in range(1, 9)] == [
+        30, 60, 120, 300, 600, 900, 900, 900,
+    ]

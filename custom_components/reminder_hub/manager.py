@@ -7,7 +7,11 @@ Regole:
   ``catch_up_hours`` (default 12), le più vecchie finiscono in storico
   come "missed" senza tempesta di notifiche;
 - month_end: un "Fatto" copre tutto il mese (group_key);
-- insistenza solo se conferma richiesta e non confermato.
+- insistenza solo se conferma richiesta e non confermato;
+- catch-up iniziale solo ad avvio HA completo; se un servizio notify
+  non è ancora registrato o l'invio fallisce, retry con backoff solo
+  verso i destinatari non consegnati, senza segnare l'occorrenza come
+  notificata/fatta finché la consegna non è completa.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from typing import Any, Callable
 
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -40,6 +45,7 @@ from .reminders import (
     group_key,
     next_occurrence,
     normalize_reminder,
+    notify_retry_delay_seconds,
     occurrence_id,
     occurrences_between,
 )
@@ -63,7 +69,11 @@ class ReminderHubManager:
         self._listeners: list[Callable[[], None]] = []
         self._unsub_tick = None
         self._unsub_action = None
+        self._unsub_started = None
         self._last_tick = None
+        self._started = False
+        self._process_lock = asyncio.Lock()
+        self._sending: set[str] = set()
 
     # ------------------------------------------------------------ ciclo vita
     async def async_start(self) -> None:
@@ -75,7 +85,17 @@ class ReminderHubManager:
         self._unsub_action = self.hass.bus.async_listen(
             "mobile_app_notification_action", self._on_action
         )
-        await self._process_due()
+        # Non processare il catch-up durante lo startup: integrazioni
+        # notify (mobile_app, gruppi notify di altre integrazioni)
+        # possono non aver ancora registrato i loro servizi. I tick
+        # restano gated da _started; _last_tick conserva la finestra.
+        self._unsub_started = async_at_started(self.hass, self._on_started)
+
+    @callback
+    def _on_started(self, _hass: HomeAssistant) -> None:
+        self._started = True
+        self._unsub_started = None
+        self.hass.async_create_task(self._process_due())
 
     async def async_stop(self) -> None:
         if self._unsub_tick:
@@ -84,6 +104,10 @@ class ReminderHubManager:
         if self._unsub_action:
             self._unsub_action()
             self._unsub_action = None
+        if self._unsub_started:
+            self._unsub_started()
+            self._unsub_started = None
+        self._started = False
 
     def add_listener(self, cb: Callable[[], None]) -> Callable[[], None]:
         self._listeners.append(cb)
@@ -340,6 +364,7 @@ class ReminderHubManager:
             if reminder and not trusted_action and not can_confirm(reminder, user_id):
                 raise ReminderError("non autorizzato a confermare questo promemoria")
             occ["status"] = status
+            occ["next_retry_at"] = None
             occ["resolved_at"] = _now_iso()
             occ["resolved_by"] = user_id
             self._log(data, status, reminder, occ, user_id)
@@ -364,6 +389,7 @@ class ReminderHubManager:
             delay = int(minutes or reminder.get("snooze_minutes", 60))
             delay = max(5, min(delay, 1440))
             occ["status"] = "snoozed"
+            occ["next_retry_at"] = None
             occ["snooze_until"] = (dt_util.now() + timedelta(minutes=delay)).isoformat()
             self._log(data, "snoozed", reminder, occ, user_id)
             await self._save()
@@ -390,16 +416,30 @@ class ReminderHubManager:
             }
         return await self._send(reminder, occ, test=True)
 
+    @staticmethod
+    def _reset_delivery(occ: dict) -> None:
+        """Nuovo giro di notifica: tutti i destinatari da raggiungere."""
+        occ["delivered_recipients"] = []
+        occ["delivery_retry_count"] = 0
+        occ["next_retry_at"] = None
+        occ["last_delivery_error"] = None
+
     # ------------------------------------------------------------ scheduler
     @callback
     def _tick(self, _now) -> None:
         self.hass.async_create_task(self._process_due())
 
     async def _process_due(self) -> None:
+        if not self._started or self._process_lock.locked():
+            return
+        async with self._process_lock:
+            await self._process_due_locked()
+
+    async def _process_due_locked(self) -> None:
         now = dt_util.now()
         start = self._last_tick or (now - timedelta(hours=12))
         self._last_tick = now
-        to_send: list[tuple[dict, dict]] = []
+        to_send: dict[str, tuple[dict, dict]] = {}
         changed = False
         async with self._lock:
             data = await self._loaded()
@@ -419,10 +459,11 @@ class ReminderHubManager:
                             existing["scheduled_at"] = when.isoformat()
                             existing["attempts"] = 0
                             existing["last_notified_at"] = None
+                            self._reset_delivery(existing)
                             if existing["status"] == "snoozed":
                                 existing["status"] = "pending"
                                 existing["snooze_until"] = None
-                            to_send.append((dict(reminder), dict(existing)))
+                            to_send[existing["occurrence_id"]] = (dict(reminder), dict(existing))
                             changed = True
                         continue
                     occ = {
@@ -432,6 +473,10 @@ class ReminderHubManager:
                         "scheduled_at": when.isoformat(),
                         "status": "pending",
                         "attempts": 0,
+                        "delivered_recipients": [],
+                        "delivery_retry_count": 0,
+                        "next_retry_at": None,
+                        "last_delivery_error": None,
                         "last_notified_at": None,
                         "snooze_until": None,
                         "resolved_at": None,
@@ -439,7 +484,7 @@ class ReminderHubManager:
                     }
                     data["occurrences"][occ_id] = occ
                     self._log(data, "due", reminder, occ)
-                    to_send.append((dict(reminder), dict(occ)))
+                    to_send[occ["occurrence_id"]] = (dict(reminder), dict(occ))
                     changed = True
             # Rimanda scaduti e insistenza.
             for occ in list(data["occurrences"].values()):
@@ -448,12 +493,18 @@ class ReminderHubManager:
                 reminder = data["reminders"].get(occ["reminder_id"])
                 if not reminder or not reminder.get("enabled", True):
                     continue
+                if occ["status"] == "pending" and occ.get("next_retry_at"):
+                    retry_at = dt_util.parse_datetime(occ["next_retry_at"])
+                    if retry_at and retry_at <= now:
+                        to_send[occ["occurrence_id"]] = (dict(reminder), dict(occ))
+                    continue
                 if occ["status"] == "snoozed" and occ.get("snooze_until"):
                     if dt_util.parse_datetime(occ["snooze_until"]) <= now:
                         occ["status"] = "pending"
                         occ["snooze_until"] = None
                         occ["attempts"] = 0
-                        to_send.append((dict(reminder), dict(occ)))
+                        self._reset_delivery(occ)
+                        to_send[occ["occurrence_id"]] = (dict(reminder), dict(occ))
                         changed = True
                     continue
                 if (
@@ -467,7 +518,8 @@ class ReminderHubManager:
                     if last and now >= last + timedelta(
                         minutes=int(reminder.get("insist_every_minutes", 30))
                     ):
-                        to_send.append((dict(reminder), dict(occ)))
+                        self._reset_delivery(occ)
+                        to_send[occ["occurrence_id"]] = (dict(reminder), dict(occ))
                         changed = True
             # Pulizia occorrenze risolte vecchie (>60 giorni).
             cutoff = now - timedelta(days=60)
@@ -478,21 +530,39 @@ class ReminderHubManager:
             }
             if changed:
                 await self._save()
-        for reminder, occ in to_send:
+        for reminder, occ in to_send.values():
             await self._send(reminder, occ)
         if to_send or changed:
             self._notify_listeners()
 
     async def _send(self, reminder: dict, occ: dict, test: bool = False) -> int:
-        recipients = reminder.get("recipients") or []
+        occ_id = str(occ.get("occurrence_id") or "")
+        if not test:
+            if occ_id in self._sending:
+                return 0
+            self._sending.add(occ_id)
+        try:
+            return await self._send_inner(reminder, occ, test=test)
+        finally:
+            if not test:
+                self._sending.discard(occ_id)
+
+    async def _send_inner(self, reminder: dict, occ: dict, test: bool = False) -> int:
+        recipients = list(reminder.get("recipients") or [])
         if not recipients:
             _LOGGER.debug(
                 "Reminder Hub: %s senza destinatari, nessuna notifica",
                 reminder.get("title"),
             )
             if not test:
-                await self._mark_notified(occ, sent=0)
+                await self._mark_notified(occ, sent=0, delivered=[])
             return 0
+        # Retry: non reinviare a chi ha già ricevuto in questo giro.
+        already = [] if test else [
+            service for service in (occ.get("delivered_recipients") or [])
+            if service in recipients
+        ]
+        pending = [service for service in recipients if service not in already]
         actions = []
         if reminder.get("require_confirmation") and not test:
             actions.append({
@@ -508,10 +578,18 @@ class ReminderHubManager:
         if test:
             title = f"[Prova] {title}"
         message = reminder.get("message") or reminder.get("title") or "Promemoria"
-        sent = 0
-        for service in recipients:
+        delivered = list(already)
+        failures: list[str] = []
+        sent_now = 0
+        for service in pending:
             if not self.hass.services.has_service("notify", service):
-                _LOGGER.warning("Reminder Hub: notify.%s non esiste", service)
+                # Tipico allo startup/catch-up: servizio non ancora
+                # registrato. Non è una consegna: va in retry.
+                _LOGGER.warning(
+                    "Reminder Hub: notify.%s non ancora disponibile, retry programmato",
+                    service,
+                )
+                failures.append(f"notify.{service} non disponibile")
                 continue
             data: dict[str, Any] = {
                 "tag": f"reminder_hub_{occ['occurrence_id']}",
@@ -520,25 +598,71 @@ class ReminderHubManager:
             if actions:
                 data["actions"] = actions
             try:
-                await self.hass.services.async_call(
-                    "notify", service,
-                    {"title": title, "message": message, "data": data},
-                    blocking=False,
+                # blocking=True: un errore del servizio notify deve
+                # emergere qui, altrimenti sembrerebbe consegnato.
+                await asyncio.wait_for(
+                    self.hass.services.async_call(
+                        "notify", service,
+                        {"title": title, "message": message, "data": data},
+                        blocking=True,
+                    ),
+                    timeout=30,
                 )
-                sent += 1
-            except Exception:  # noqa: BLE001
+            except Exception as err:  # noqa: BLE001
                 _LOGGER.exception("Reminder Hub: invio a notify.%s fallito", service)
-        if not test:
-            await self._mark_notified(occ, sent=sent)
-        return sent
+                failures.append(f"notify.{service}: {type(err).__name__}")
+            else:
+                delivered.append(service)
+                sent_now += 1
+        if test:
+            return sent_now
+        if failures:
+            await self._schedule_delivery_retry(occ, delivered, failures)
+            return sent_now
+        await self._mark_notified(occ, sent=len(delivered), delivered=delivered)
+        return sent_now
 
-    async def _mark_notified(self, occ: dict, sent: int) -> None:
+    async def _schedule_delivery_retry(
+        self, occ: dict, delivered: list[str], failures: list[str]
+    ) -> None:
         async with self._lock:
             data = await self._loaded()
             stored = data["occurrences"].get(occ["occurrence_id"])
-            if stored is None:
+            if stored is None or stored.get("status") not in OPEN_STATUSES:
+                return
+            retry_count = int(stored.get("delivery_retry_count", 0)) + 1
+            delay = notify_retry_delay_seconds(retry_count)
+            stored["delivered_recipients"] = delivered
+            stored["delivery_retry_count"] = retry_count
+            stored["next_retry_at"] = (
+                dt_util.now() + timedelta(seconds=delay)
+            ).isoformat()
+            stored["last_delivery_error"] = "; ".join(failures)
+            # attempts/last_notified_at/status restano invariati: la
+            # notifica non è completa, quindi niente done/auto-delete
+            # e l'insistenza non parte da un invio mai arrivato.
+            reminder = data["reminders"].get(stored["reminder_id"], {})
+            self._log(data, "notify_retry_scheduled", reminder, stored)
+            await self._save()
+        _LOGGER.warning(
+            "Reminder Hub: consegna incompleta per %s, retry %s tra %s s",
+            occ.get("occurrence_id"), retry_count, delay,
+        )
+        self._notify_listeners()
+
+    async def _mark_notified(
+        self, occ: dict, sent: int, delivered: list[str] | None = None
+    ) -> None:
+        async with self._lock:
+            data = await self._loaded()
+            stored = data["occurrences"].get(occ["occurrence_id"])
+            if stored is None or stored.get("status") not in OPEN_STATUSES:
                 return
             stored["attempts"] = int(stored.get("attempts", 0)) + 1
+            stored["delivered_recipients"] = list(delivered or [])
+            stored["delivery_retry_count"] = 0
+            stored["next_retry_at"] = None
+            stored["last_delivery_error"] = None
             stored["last_notified_at"] = _now_iso()
             reminder = data["reminders"].get(stored["reminder_id"], {})
             self._log(data, "notified", reminder, stored)
