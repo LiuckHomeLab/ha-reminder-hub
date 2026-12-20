@@ -1,4 +1,4 @@
-// Reminder Hub Panel v0.1.9
+// Reminder Hub Panel v0.1.10
 // Editor in modale, destinatari a tendina con nomi leggibili, più orari
 // nello stesso promemoria con conferma separata per occorrenza.
 // Oggi/Prossimi/Fatti solo destinatario; Gestione ⚙️ separata.
@@ -134,19 +134,24 @@ class ReminderHubPanel extends HTMLElement {
       <button class="toggle ${option.visible_in_creation?"on":""}" data-act="recipient-visibility" data-service="${esc(option.id)}"
         aria-pressed="${Boolean(option.visible_in_creation)}" aria-label="Visibile in creazione ${esc(option.name)}" ${canManage?"":"disabled"}></button></div>`;
     if(option.kind!=="phone" && canManage){
-      controls=`<div class="people-picker" aria-label="Persone associate a ${esc(option.name)}">
-        ${people.map(person=>`<button class="chip ${selected.has(person.id)?"on":""}" data-act="associate" data-service="${esc(option.id)}" data-id="${esc(person.id)}" aria-pressed="${selected.has(person.id)}">${esc(person.name)}</button>`).join("")}
+      const heading=option.kind==="group"?"Membri del gruppo":"Persone associate";
+      controls=`<div class="members-box">
+        <div class="members-title">${heading}</div>
+        <div class="small">Tocca i nomi per aggiungerli o rimuoverli. La modifica si salva subito.</div>
+        <div class="people-picker" aria-label="${heading} ${esc(option.name)}">
+          ${people.length?people.map(person=>`<button class="chip member-chip ${selected.has(person.id)?"on":""}" data-act="associate" data-service="${esc(option.id)}" data-id="${esc(person.id)}" aria-pressed="${selected.has(person.id)}">${selected.has(person.id)?"✓":"＋"} ${esc(person.name)}</button>`).join(""):'<span class="small">Nessuna persona disponibile.</span>'}
+        </div>
       </div>`;
     } else if(option.kind!=="phone"){
-      controls=`<div class="small">Associazione modificabile da un amministratore.</div>`;
+      controls=`<div class="members-box"><div class="members-title">${option.kind==="group"?"Membri del gruppo":"Persone associate"}</div><div class="small">Modificabile da un amministratore.</div></div>`;
     }
     return `<div class="item"><div class="icon">${icon}</div><div class="grow">
       <div class="title">${esc(option.name)} ${option.people?.length?'<span class="state done">✓</span>':'<span class="state due">Da associare</span>'}</div>
       <div class="small">${esc(option.service)}${option.available===false?" · servizio non disponibile ora":""}</div>
       <div class="small">${note}</div>
-      <div class="occ-row">${this._peopleChips(option.people)}</div>
-      ${visibilityControl}
+      ${option.kind==="phone"?`<div class="occ-row">${this._peopleChips(option.people)}</div>`:""}
       ${controls}
+      ${visibilityControl}
     </div></div>`;
   }
   _render(){
@@ -240,6 +245,9 @@ class ReminderHubPanel extends HTMLElement {
       .head-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
       .gear{width:48px;height:48px;padding:0;display:grid;place-items:center;background:#1b2633;color:#fff;border:1px solid #2b3a4a;font-size:23px}
       .people-picker{display:flex;gap:8px;flex-wrap:wrap;margin-top:11px}
+      .members-box{margin-top:13px;padding:13px;border:1px solid #4a3a16;border-radius:15px;background:#1b160c}
+      .members-title{font-weight:900}
+      .member-chip{min-height:44px;padding:10px 15px;border:1px solid #3a4a5f}
       .advanced{margin-top:16px;border:1px solid #3a2d16;border-radius:16px;padding:12px;background:#171208}
       .advanced summary{cursor:pointer;font-weight:850;color:#ffb86b}
       .manage-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.manage-head h2{margin:0;flex:1}
@@ -543,5 +551,5 @@ class ReminderHubPanel extends HTMLElement {
     }catch(e){ this._error=e?.message||String(e); this._render(); }
   }
 }
-const PANEL_TAG = "reminder-hub-panel-0-1-9";
+const PANEL_TAG = "reminder-hub-panel-0-1-10";
 if (!customElements.get(PANEL_TAG)) customElements.define(PANEL_TAG, ReminderHubPanel);

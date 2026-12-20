@@ -129,6 +129,9 @@ def test_personal_views_management_and_recipient_visibility():
     assert "Persona riconosciuta automaticamente" in panel
     assert "Altri servizi non personali" in panel
     assert "Visibile in creazione" in panel
+    assert "Membri del gruppo" in panel
+    assert "Tocca i nomi per aggiungerli o rimuoverli" in panel
+    assert panel.index("${controls}") < panel.index("${visibilityControl}")
     assert "o.visible_in_creation||recip.has(o.id)" in panel
     assert "recipient_visibility" in websocket
     assert "async_set_recipient_visibility" in manager
