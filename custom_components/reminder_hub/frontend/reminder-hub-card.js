@@ -1,4 +1,4 @@
-// Reminder Hub Card v0.1.15 — prossimo promemoria e da fare.
+// Reminder Hub Card v0.1.16 — prossimo promemoria e da fare.
 // Config: type: custom:reminder-hub-card, title opzionale.
 // Mostra solo promemoria destinati all'utente corrente (websocket
 // personale); Fatto solo al destinatario. Tocco: apre pannello.
@@ -104,5 +104,5 @@ window.customCards = window.customCards || [];
 if (!window.customCards.some((c) => c.type === "reminder-hub-card")) window.customCards.push({
   type:"reminder-hub-card", name:"Reminder Hub",
   description:"Prossimo promemoria e promemoria da fare",
-  preview:false,
+  preview:true,
 });

@@ -86,6 +86,10 @@ def test_no_technical_subtitle_and_define_guards():
     assert "customElements.define(PANEL_TAG, ReminderHubPanel)" in panel
     assert 'if (!customElements.get("reminder-hub-card"))' in card
     assert 'if (!customElements.get("reminder-hub-card-editor"))' in card
+    # Selettore card: anteprima attiva (stub {} e render senza dati sicuri).
+    assert "preview:true" in card and "preview:false" not in card
+    assert "static getStubConfig" in card
+    assert "static getConfigElement" in card
     for text in (panel, card):
         for line in text.splitlines():
             if "customElements.define(" in line:
