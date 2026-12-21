@@ -1,4 +1,4 @@
-// Reminder Hub Panel v0.1.16
+// Reminder Hub Panel v0.1.17
 // Editor in modale, destinatari a tendina con nomi leggibili, più orari
 // nello stesso promemoria con conferma separata per occorrenza.
 // Oggi/Prossimi/Fatti solo destinatario; Gestione ⚙️ separata.
@@ -822,5 +822,5 @@ class ReminderHubPanel extends HTMLElement {
     }catch(e){ this._error=e?.message||String(e); this._render(); }
   }
 }
-const PANEL_TAG = "reminder-hub-panel-0-1-16";
+const PANEL_TAG = "reminder-hub-panel-0-1-17";
 if (!customElements.get(PANEL_TAG)) customElements.define(PANEL_TAG, ReminderHubPanel);

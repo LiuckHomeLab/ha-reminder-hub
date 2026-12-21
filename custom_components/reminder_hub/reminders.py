@@ -222,7 +222,9 @@ def person_user_id_for_phone(
     return next(iter(matches)) if len(matches) == 1 else None
 
 
-def known_notify_groups(entries: Any) -> dict[str, list[str]]:
+def known_notify_groups(
+    entries: Any, existing_services: Any = None
+) -> dict[str, list[str]]:
     """Gruppi notify già configurati, letti da schema noto e opzionale.
 
     Riconosce solo le chiavi esplicite ``notify_group_enabled``,
@@ -230,16 +232,26 @@ def known_notify_groups(entries: Any) -> dict[str, list[str]]:
     un config entry, qualunque integrazione le esponga. Nessuna
     dipendenza da una specifica integrazione: se lo schema non c'è,
     resta l'associazione manuale in Reminder Hub.
+
+    Se il gruppo dichiarato è spento in quell'integrazione ma il
+    servizio ``notify.<nome>`` esiste comunque (es. gruppo legacy
+    definito in YAML), le opzioni restano la dichiarazione dei membri:
+    senza questo, tornando al gruppo YAML i membri Famiglia
+    sparirebbero dal catalogo pur essendo il gruppo attivo.
     """
+    existing = {
+        str(s or "").strip().lower().removeprefix("notify.")
+        for s in (existing_services or [])
+    }
     groups: dict[str, list[str]] = {}
     for entry in entries or []:
         options = entry.get("options") if isinstance(entry, dict) else getattr(entry, "options", None)
         if not isinstance(options, dict):
             continue
-        if not options.get("notify_group_enabled"):
-            continue
         name = str(options.get("notify_group_name") or "").strip().lower()
         name = name.removeprefix("notify.")
+        if not options.get("notify_group_enabled") and name not in existing:
+            continue
         if not _SERVICE_RE.match(name) or recipient_kind(name) != "group":
             continue
         raw_targets = options.get("notify_group_services")

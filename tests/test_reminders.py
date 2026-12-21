@@ -266,6 +266,12 @@ def test_known_notify_groups_optional_schema():
         "famiglia": ["mobile_app_telefono_luca", "mobile_app_23090ra98g"]
     }
     assert known_notify_groups([]) == {}
+    # Gruppo spento nell'integrazione ma attivo come servizio (YAML):
+    # i membri dichiarati restano leggibili.
+    assert known_notify_groups(entries, {"spento", "famiglia"}) == {
+        "famiglia": ["mobile_app_telefono_luca", "mobile_app_23090ra98g"],
+        "spento": ["mobile_app_telefono_luca"],
+    }
 
 
 def test_recipient_kinds_and_associations():

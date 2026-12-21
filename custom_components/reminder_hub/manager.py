@@ -269,7 +269,10 @@ class ReminderHubManager:
             options = getattr(entry, "options", None)
             if isinstance(options, dict) and any(key in options for key in keys):
                 minimal.append({"options": {key: options.get(key) for key in keys}})
-        return known_notify_groups(minimal)
+        # Gruppo spento nell'integrazione che lo dichiara ma presente
+        # come servizio (es. gruppo YAML): membri comunque leggibili.
+        existing = self.hass.services.async_services().get("notify", {})
+        return known_notify_groups(minimal, existing)
 
     async def _recipient_catalog(
         self, data: dict[str, Any]
