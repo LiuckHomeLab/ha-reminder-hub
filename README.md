@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="custom_components/reminder_hub/brand/logo.png" alt="Reminder Hub" width="520">
+</p>
+
 # Reminder Hub
 
 Promemoria configurabili da interfaccia per Home Assistant, senza automazioni sparse e senza YAML.

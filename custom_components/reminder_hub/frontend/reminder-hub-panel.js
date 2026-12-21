@@ -1,4 +1,4 @@
-// Reminder Hub Panel v0.1.14
+// Reminder Hub Panel v0.1.15
 // Editor in modale, destinatari a tendina con nomi leggibili, più orari
 // nello stesso promemoria con conferma separata per occorrenza.
 // Oggi/Prossimi/Fatti solo destinatario; Gestione ⚙️ separata.
@@ -368,7 +368,7 @@ class ReminderHubPanel extends HTMLElement {
       .topbar{display:none;align-items:center;gap:8px;margin-bottom:10px}.topbar.visibile{display:flex}
       .menu-fallback{width:44px;height:44px;padding:0;display:none;place-items:center;background:transparent;color:#fff;font-size:24px}
       .topbar.visibile .menu-fallback{display:grid}
-      .brand{display:flex;gap:13px;align-items:center}.logo{width:50px;height:50px;border-radius:15px;background:linear-gradient(145deg,#ffb020,#ff6b35);display:grid;place-items:center;font-size:26px}
+      .brand{display:flex;gap:13px;align-items:center}.logo{width:50px;height:50px;border-radius:15px;background:#f4f6f8;display:grid;place-items:center;font-size:26px;flex:none}.logo svg{width:40px;height:40px;display:block}
       .muted,.small{color:#9fb0c0}.small{font-size:13px;margin-top:3px;line-height:1.45}
       button{border:0;border-radius:999px;padding:10px 16px;background:#ffb020;color:#201400;font-weight:800;cursor:pointer;font:inherit}
       button.ghost{background:#1b2633;color:#fff;border:1px solid #2b3a4a}
@@ -450,7 +450,7 @@ class ReminderHubPanel extends HTMLElement {
         <ha-menu-button></ha-menu-button>
         <button class="menu-fallback" data-act="menu" aria-label="Apri menu">☰</button>
       </nav>
-      <header class="top"><div class="brand"><div class="logo">🔔</div><div>
+      <header class="top"><div class="brand"><div class="logo"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="rh-grad" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0091c9"/><stop offset="1" stop-color="#673ab7"/></linearGradient></defs><path d="M50 27 V19" fill="none" stroke="url(#rh-grad)" stroke-width="9.5" stroke-linecap="round"/><path d="M31 74 V51 C31 34 39 27 50 27 C61 27 69 34 69 51 V74" fill="none" stroke="url(#rh-grad)" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M23 74 H77" fill="none" stroke="#f5b301" stroke-width="9" stroke-linecap="round"/><path d="M42 83 Q50 90 58 83" fill="none" stroke="url(#rh-grad)" stroke-width="7.5" opacity=".55" stroke-linecap="round"/></svg></div><div>
         <h1 style="margin:0">Reminder Hub</h1></div></div>
         <div class="head-actions">
           <button data-act="new">＋ Nuovo promemoria</button>
@@ -822,5 +822,5 @@ class ReminderHubPanel extends HTMLElement {
     }catch(e){ this._error=e?.message||String(e); this._render(); }
   }
 }
-const PANEL_TAG = "reminder-hub-panel-0-1-14";
+const PANEL_TAG = "reminder-hub-panel-0-1-15";
 if (!customElements.get(PANEL_TAG)) customElements.define(PANEL_TAG, ReminderHubPanel);
