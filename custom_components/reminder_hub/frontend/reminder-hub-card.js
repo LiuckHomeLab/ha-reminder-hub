@@ -1,4 +1,4 @@
-// Reminder Hub Card v0.1.18 — prossimo promemoria e da fare.
+// Reminder Hub Card v0.1.19 — prossimo promemoria e da fare.
 // Config: type: custom:reminder-hub-card, title opzionale.
 // Mostra solo promemoria destinati all'utente corrente (websocket
 // personale); Fatto solo al destinatario. Tocco: apre pannello.
@@ -154,21 +154,21 @@ class ReminderHubNotificationsCard extends HTMLElement {
       const choices=this._snoozeFor===o.occurrence_id
         ? `<div class="choices">${[["10m","10 minuti"],["1h","1 ora"],["tomorrow","Domani stessa ora"]]
             .map(([k,l])=>`<button class="choice" data-snooze="${k}" data-id="${o.occurrence_id}">${l}</button>`).join("")}</div>`:"";
-      return `<div class="item"><div class="ic">${esc(r.icon||"🔔")}</div>
+      return `<div class="row"><div class="item"><div class="ic">${esc(r.icon||"🔔")}</div>
         <div class="grow"><div class="name">${esc(r.title)}</div>
         <div class="small">${esc(r.message||"")} ${r.message?"· ":""}${fmtWhen(o.scheduled_at)}</div>${snoozed}</div></div>
         <div class="actions"><button class="done" data-done="${o.occurrence_id}">✓ Fatto</button>
-        ${r.allow_snooze?`<button class="ghost" data-snooze-open="${o.occurrence_id}">Rimanda ▾</button>`:""}</div>${choices}`;
+        ${r.allow_snooze?`<button class="ghost" data-snooze-open="${o.occurrence_id}">Rimanda ▾</button>`:""}</div>${choices}</div>`;
     }).join(""):`<div class="empty">✓ Niente da gestire</div>`;
     const upHtml=upcoming.length?upcoming.map(r=>{
       const note=r.confirm_skips_rest_of_day&&(r.times||[]).length>1
         ? `<div class="small">Si salta se confermi un altro orario di oggi</div>`:"";
-      return `<div class="item"><div class="ic">${esc(r.icon||"🔔")}</div>
+      return `<div class="row"><div class="item"><div class="ic">${esc(r.icon||"🔔")}</div>
         <div class="grow"><div class="name">${esc(r.title)}</div>${note}</div>
-        <div class="when">${timeOf(r.next_at)}</div></div>`;
+        <div class="when">${timeOf(r.next_at)}</div></div></div>`;
     }).join(""):`<div class="empty">Nessuna altra notifica oggi</div>`;
     this.shadowRoot.innerHTML=`<style>
-      ha-card{padding:18px}
+      ha-card{padding:18px;max-width:980px;margin:0 auto}
       h1{font-size:22px;margin:0 0 4px}
       h2{font-size:15px;margin:20px 0 8px;color:var(--secondary-text-color)}
       .item{display:flex;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--divider-color,rgba(127,127,127,.25))}
@@ -185,9 +185,11 @@ class ReminderHubNotificationsCard extends HTMLElement {
       .empty{color:var(--secondary-text-color);padding:14px 0}
       .error{background:rgba(255,69,58,.16);color:#ff6961;border-radius:12px;padding:10px 12px;margin:10px 0}
       @media(max-width:520px){.actions,.choices{margin-left:0}}
+      @media(min-width:700px){.row{display:flex;align-items:center;gap:16px;border-top:1px solid var(--divider-color,rgba(127,127,127,.25));padding:6px 0;flex-wrap:wrap}
+      .row .item{flex:1;border-top:0;padding:6px 0;min-width:260px}
+      .row .actions{margin:0;flex:none}.row .actions button{flex:none;padding:9px 18px}
+      .row .choices{margin:0 0 8px 56px;width:100%}}
     </style><ha-card>
-      <h1>${esc(this._config.title)}</h1>
-      <div class="small">Solo le tue notifiche</div>
       ${this._error?`<div class="error">${esc(this._error)}</div>`:""}
       ${!this._data?`<div class="empty">Caricamento…</div>`:`
       <h2>Da gestire${due.length?` (${due.length})`:""}</h2>${dueHtml}
