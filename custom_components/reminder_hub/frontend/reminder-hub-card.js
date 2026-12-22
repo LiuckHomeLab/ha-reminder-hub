@@ -1,4 +1,4 @@
-// Reminder Hub Card v0.1.17 — prossimo promemoria e da fare.
+// Reminder Hub Card v0.1.18 — prossimo promemoria e da fare.
 // Config: type: custom:reminder-hub-card, title opzionale.
 // Mostra solo promemoria destinati all'utente corrente (websocket
 // personale); Fatto solo al destinatario. Tocco: apre pannello.
@@ -104,5 +104,110 @@ window.customCards = window.customCards || [];
 if (!window.customCards.some((c) => c.type === "reminder-hub-card")) window.customCards.push({
   type:"reminder-hub-card", name:"Reminder Hub",
   description:"Prossimo promemoria e promemoria da fare",
+  preview:true,
+});
+
+// Card Notifiche: plancia semplice, solo promemoria dell'utente
+// corrente. Da gestire con Fatto/Rimanda, poi Prossime oggi.
+class ReminderHubNotificationsCard extends HTMLElement {
+  constructor(){ super(); this.attachShadow({mode:"open"});
+    this._config={title:"Notifiche"}; this._data=null; this._loading=false;
+    this._loadedAt=0; this._snoozeFor=null; this._error=""; this._busy=false; }
+  static getStubConfig(){ return {}; }
+  static getConfigElement(){ return document.createElement("reminder-hub-card-editor"); }
+  setConfig(config){ this._config={title:"Notifiche",...config}; this._render(); }
+  set hass(hass){ this._hass=hass; this._maybeLoad(); }
+  async _maybeLoad(force=false){
+    if(!this._hass?.callWS || this._loading) return;
+    if(!force && Date.now()-this._loadedAt<10000) return;
+    this._loading=true;
+    try{ this._data=await this._hass.callWS({type:"reminder_hub/list"});
+      this._loadedAt=Date.now(); }
+    catch(e){ this._error=e?.message||"Errore di caricamento"; }
+    finally{ this._loading=false; this._render(); }
+  }
+  getCardSize(){ return 6; }
+  async _act(type,extra){
+    if(this._busy) return; this._busy=true; this._error="";
+    try{ await this._hass.callWS({type,...extra}); this._snoozeFor=null;
+      await this._maybeLoad(true); }
+    catch(e){ this._error=e?.message||"Operazione non riuscita"; this._render(); }
+    finally{ this._busy=false; }
+  }
+  _render(){
+    if(!this._hass) return;
+    const reminders=(this._data?.reminders||[]).filter(r=>r.is_recipient&&r.enabled&&!r.is_paused);
+    const byId=new Map(reminders.map(r=>[r.reminder_id,r]));
+    const due=(this._data?.occurrences||[])
+      .filter(o=>["pending","snoozed"].includes(o.status)&&byId.has(o.reminder_id))
+      .sort((a,b)=>String(a.scheduled_at).localeCompare(String(b.scheduled_at)));
+    const now=new Date();
+    const upcoming=reminders
+      .filter(r=>r.next_at && new Date(r.next_at).toDateString()===now.toDateString()
+        && new Date(r.next_at)>now)
+      .sort((a,b)=>String(a.next_at).localeCompare(String(b.next_at)));
+    const timeOf=(iso)=>new Date(iso).toLocaleTimeString("it-IT",{hour:"2-digit",minute:"2-digit"});
+    const dueHtml=due.length?due.map(o=>{
+      const r=byId.get(o.reminder_id);
+      const snoozed=o.status==="snoozed"&&o.snooze_until
+        ? `<div class="small">Rimandata a ${fmtWhen(o.snooze_until)}</div>`:"";
+      const choices=this._snoozeFor===o.occurrence_id
+        ? `<div class="choices">${[["10m","10 minuti"],["1h","1 ora"],["tomorrow","Domani stessa ora"]]
+            .map(([k,l])=>`<button class="choice" data-snooze="${k}" data-id="${o.occurrence_id}">${l}</button>`).join("")}</div>`:"";
+      return `<div class="item"><div class="ic">${esc(r.icon||"🔔")}</div>
+        <div class="grow"><div class="name">${esc(r.title)}</div>
+        <div class="small">${esc(r.message||"")} ${r.message?"· ":""}${fmtWhen(o.scheduled_at)}</div>${snoozed}</div></div>
+        <div class="actions"><button class="done" data-done="${o.occurrence_id}">✓ Fatto</button>
+        ${r.allow_snooze?`<button class="ghost" data-snooze-open="${o.occurrence_id}">Rimanda ▾</button>`:""}</div>${choices}`;
+    }).join(""):`<div class="empty">✓ Niente da gestire</div>`;
+    const upHtml=upcoming.length?upcoming.map(r=>{
+      const note=r.confirm_skips_rest_of_day&&(r.times||[]).length>1
+        ? `<div class="small">Si salta se confermi un altro orario di oggi</div>`:"";
+      return `<div class="item"><div class="ic">${esc(r.icon||"🔔")}</div>
+        <div class="grow"><div class="name">${esc(r.title)}</div>${note}</div>
+        <div class="when">${timeOf(r.next_at)}</div></div>`;
+    }).join(""):`<div class="empty">Nessuna altra notifica oggi</div>`;
+    this.shadowRoot.innerHTML=`<style>
+      ha-card{padding:18px}
+      h1{font-size:22px;margin:0 0 4px}
+      h2{font-size:15px;margin:20px 0 8px;color:var(--secondary-text-color)}
+      .item{display:flex;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--divider-color,rgba(127,127,127,.25))}
+      .ic{width:44px;height:44px;border-radius:13px;display:grid;place-items:center;font-size:22px;background:rgba(127,127,127,.14);flex:none}
+      .grow{flex:1;min-width:0}.name{font-weight:800;font-size:16px}
+      .small{color:var(--secondary-text-color);font-size:13px;margin-top:2px}
+      .when{font-weight:800;font-size:16px}
+      .actions{display:flex;gap:10px;margin:2px 0 12px 56px}
+      button{border:0;border-radius:999px;padding:11px 18px;font-weight:800;cursor:pointer;font-size:15px}
+      .done{background:#35c759;color:#06280f;flex:1}
+      .ghost{background:rgba(127,127,127,.18);color:var(--primary-text-color);flex:1}
+      .choices{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px 56px}
+      .choice{background:rgba(127,127,127,.18);color:var(--primary-text-color);padding:9px 14px}
+      .empty{color:var(--secondary-text-color);padding:14px 0}
+      .error{background:rgba(255,69,58,.16);color:#ff6961;border-radius:12px;padding:10px 12px;margin:10px 0}
+      @media(max-width:520px){.actions,.choices{margin-left:0}}
+    </style><ha-card>
+      <h1>${esc(this._config.title)}</h1>
+      <div class="small">Solo le tue notifiche</div>
+      ${this._error?`<div class="error">${esc(this._error)}</div>`:""}
+      ${!this._data?`<div class="empty">Caricamento…</div>`:`
+      <h2>Da gestire${due.length?` (${due.length})`:""}</h2>${dueHtml}
+      <h2>Prossime oggi</h2>${upHtml}`}
+    </ha-card>`;
+    this.shadowRoot.querySelectorAll("[data-done]").forEach(b=>
+      b.addEventListener("click",()=>this._act("reminder_hub/done",{occurrence_id:b.dataset.done})));
+    this.shadowRoot.querySelectorAll("[data-snooze-open]").forEach(b=>
+      b.addEventListener("click",()=>{
+        this._snoozeFor=this._snoozeFor===b.dataset.snoozeOpen?null:b.dataset.snoozeOpen;
+        this._render();
+      }));
+    this.shadowRoot.querySelectorAll("[data-snooze]").forEach(b=>
+      b.addEventListener("click",()=>this._act("reminder_hub/snooze",
+        {occurrence_id:b.dataset.id,choice:b.dataset.snooze})));
+  }
+}
+if (!customElements.get("reminder-hub-notifications-card")) customElements.define("reminder-hub-notifications-card", ReminderHubNotificationsCard);
+if (!window.customCards.some((c) => c.type === "reminder-hub-notifications-card")) window.customCards.push({
+  type:"reminder-hub-notifications-card", name:"Reminder Hub Notifiche",
+  description:"Plancia semplice: tue notifiche da gestire, Fatto e Rimanda",
   preview:true,
 });

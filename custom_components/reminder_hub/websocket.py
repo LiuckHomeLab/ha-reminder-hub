@@ -191,6 +191,7 @@ _COMMANDS = (
         vol.Optional("recipients"): [str],
         vol.Optional("visibility"): str,
         vol.Optional("require_confirmation"): bool,
+        vol.Optional("confirm_skips_rest_of_day"): bool,
         vol.Optional("allow_snooze"): bool,
         vol.Optional("snooze_minutes"): vol.Any(int, None),
         vol.Optional("insist_enabled"): bool,

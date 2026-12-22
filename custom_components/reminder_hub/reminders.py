@@ -454,6 +454,9 @@ def normalize_reminder(
         "recipients": normalize_recipients(payload.get("recipients", base.get("recipients", []))),
         "visibility": visibility,
         "require_confirmation": bool(payload.get("require_confirmation", base.get("require_confirmation", True))),
+        # Multi-orario: confermando un orario, gli altri dello stesso
+        # giorno non arrivano. Default spenta: scelta in creazione.
+        "confirm_skips_rest_of_day": bool(payload.get("confirm_skips_rest_of_day", base.get("confirm_skips_rest_of_day", False))),
         "allow_snooze": bool(payload.get("allow_snooze", base.get("allow_snooze", True))),
         # Pausa: stato del destinatario, mai dal payload editor/import.
         # L'editor la conserva; la cambiano solo pausa/ripresa.
@@ -680,6 +683,31 @@ def _record_for(records: dict, reminder: dict, when: datetime) -> dict | None:
     return (records or {}).get(occurrence_id(reminder, when))
 
 
+def confirm_skips_suppresses(
+    reminder: dict, when: datetime, records: dict | None = None
+) -> bool:
+    """Occorrenza soppressa da un Fatto dello stesso giorno.
+
+    Solo con ``confirm_skips_rest_of_day``: se un altro orario dello
+    stesso promemoria è già stato confermato in quella data, questo
+    non deve arrivare né risultare prossimo.
+    """
+    if not reminder.get("confirm_skips_rest_of_day"):
+        return False
+    for record in (records or {}).values():
+        if record.get("reminder_id") != reminder.get("reminder_id"):
+            continue
+        if record.get("status") != "done":
+            continue
+        try:
+            done_when = datetime.fromisoformat(str(record.get("scheduled_at")))
+        except (TypeError, ValueError):
+            continue
+        if done_when.date() == when.date() and done_when != when:
+            return True
+    return False
+
+
 def effective_next_occurrence(
     reminder: dict,
     after: datetime,
@@ -691,6 +719,8 @@ def effective_next_occurrence(
     horizon = after + timedelta(days=400)
     for when in occurrences_between(reminder, after, horizon):
         if pause_suppresses(reminder, when):
+            continue
+        if confirm_skips_suppresses(reminder, when, records):
             continue
         record = _record_for(records or {}, reminder, when)
         if record and record.get("status") not in OPEN_STATUSES:

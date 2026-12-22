@@ -1,4 +1,4 @@
-// Reminder Hub Panel v0.1.17
+// Reminder Hub Panel v0.1.18
 // Editor in modale, destinatari a tendina con nomi leggibili, più orari
 // nello stesso promemoria con conferma separata per occorrenza.
 // Oggi/Prossimi/Fatti solo destinatario; Gestione ⚙️ separata.
@@ -185,7 +185,7 @@ class ReminderHubPanel extends HTMLElement {
     return {title:"",message:"",icon:"🔔",enabled:true,time:"09:00",times:["09:00"],recurrence:"daily",days:[0,1,2,3,4,5,6],
       once_date:new Date().toISOString().slice(0,10),auto_delete:"none",month_day:1,last_days:3,interval_days:2,
       start_date:"",end_date:"",recipients:[],visibility:"all",require_confirmation:true,
-      allow_snooze:true,insist_enabled:false,insist_every_minutes:30,insist_max:3};
+      allow_snooze:true,confirm_skips_rest_of_day:false,insist_enabled:false,insist_every_minutes:30,insist_max:3};
   }
   _recipientNames(r){
     const options=new Map(this._recipientOptions().map(o=>[o.id,o.name]));
@@ -567,7 +567,11 @@ class ReminderHubPanel extends HTMLElement {
           ${times.length>1?`<button class="ghost time-remove" data-remove-time="${i}" aria-label="Togli orario ${esc(time)}">✕</button>`:""}</div>`).join("")}
         ${times.length<8?`<button class="add-time" data-add-time>＋ Aggiungi orario</button>`:""}
       </div>
-      <div class="small">Ogni orario crea un'occorrenza separata, con il suo Fatto/Rimanda.</div>
+      <div class="small">${times.length>1
+        ? (r.confirm_skips_rest_of_day
+          ? "Confermando un orario, gli altri di oggi non arrivano."
+          : "Ogni orario crea un'occorrenza separata, con il suo Fatto/Rimanda.")
+        : "Aggiungi un secondo orario per poter saltare gli altri dopo la conferma."}</div>
       <label>Ricorrenza</label>
       <select id="f-recurrence">${RECURRENCES.map(([k,l])=>`<option value="${k}" ${r.recurrence===k?"selected":""}>${l}</option>`).join("")}</select>
       <label>Messaggio notifica</label><input id="f-message" value="${esc(r.message||"")}" placeholder="Testo della notifica">
@@ -602,7 +606,10 @@ class ReminderHubPanel extends HTMLElement {
       </div>
       <div class="small">Vedono in Oggi e possono premere Fatto/Rimanda: <b>${derivedPeople.length?derivedPeople.map(person=>esc(person.name)).join(", "):"nessuno"}</b>. I telefoni seguono la persona; i gruppi si associano in Gestione ⚙️ → Destinatari.</div>
       <div style="margin-top:10px">
-      ${[["require_confirmation","Richiedi conferma","Pulsante Fatto nella notifica"],
+      ${[...(times.length>1
+         ? [["confirm_skips_rest_of_day","Se confermo un orario, salta gli altri di oggi","Es. 07:00 confermata: quella delle 18:30 non arriva"]]
+         : []),
+         ["require_confirmation","Richiedi conferma","Pulsante Fatto nella notifica"],
          ["allow_snooze","Consenti rimanda","10 minuti / 1 ora / domani, da notifica e pannello"],
          ["insist_enabled","Insisti se non confermato","Ripeti la notifica finché non confermi"],
          ["enabled","Attivo","Promemoria attivo"]]
@@ -720,6 +727,7 @@ class ReminderHubPanel extends HTMLElement {
       recipients:r.recipients||[],
       visibility:r.visibility,
       require_confirmation:Boolean(r.require_confirmation),
+      confirm_skips_rest_of_day:Boolean(r.confirm_skips_rest_of_day),
       allow_snooze:Boolean(r.allow_snooze),
       insist_enabled:Boolean(r.insist_enabled),
       enabled:Boolean(r.enabled),
@@ -822,5 +830,5 @@ class ReminderHubPanel extends HTMLElement {
     }catch(e){ this._error=e?.message||String(e); this._render(); }
   }
 }
-const PANEL_TAG = "reminder-hub-panel-0-1-17";
+const PANEL_TAG = "reminder-hub-panel-0-1-18";
 if (!customElements.get(PANEL_TAG)) customElements.define(PANEL_TAG, ReminderHubPanel);

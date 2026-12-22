@@ -71,6 +71,7 @@ from .reminders import (
     first_unresolved_occurrence,
     following_occurrence,
     future_skipped_occurrence,
+    confirm_skips_suppresses,
     is_paused,
     parse_pause_until,
     pause_suppresses,
@@ -727,9 +728,39 @@ class ReminderHubManager:
                 raise ReminderError("solo il destinatario può confermare questo promemoria")
             occ["status"] = status
             occ["next_retry_at"] = None
+            occ["snooze_until"] = None
             occ["resolved_at"] = _now_iso()
             occ["resolved_by"] = user_id
             self._log(data, status, reminder, occ, user_id)
+            if status == "done" and reminder.get("confirm_skips_rest_of_day"):
+                # Confermato un orario: gli altri aperti dello stesso
+                # giorno si chiudono come saltati; quelli futuri non
+                # vengono creati (confirm_skips_suppresses).
+                done_day = (
+                    dt_util.parse_datetime(occ.get("scheduled_at") or "")
+                    or dt_util.now()
+                ).date()
+                for other in list(data["occurrences"].values()):
+                    if other.get("occurrence_id") == occ_id:
+                        continue
+                    if other.get("reminder_id") != occ.get("reminder_id"):
+                        continue
+                    if other.get("status") not in OPEN_STATUSES:
+                        continue
+                    other_when = dt_util.parse_datetime(
+                        other.get("scheduled_at") or ""
+                    )
+                    if not other_when or other_when.date() != done_day:
+                        continue
+                    other["status"] = "skipped"
+                    other["next_retry_at"] = None
+                    other["snooze_until"] = None
+                    other["resolved_at"] = _now_iso()
+                    other["resolved_by"] = user_id
+                    self._log(
+                        data, "skipped", reminder, other, user_id,
+                        via="confirm_skips_rest_of_day",
+                    )
             if status == "done" and reminder.get("auto_delete") == "after_done":
                 self._auto_delete_locked(data, reminder, occ, "after_done")
             await self._save()
@@ -1002,6 +1033,12 @@ class ReminderHubManager:
                     if pause_suppresses(reminder, when):
                         # In pausa (o periodo in pausa al catch-up):
                         # nessuna occorrenza, nessun recupero dopo.
+                        continue
+                    if confirm_skips_suppresses(
+                        reminder, when, data["occurrences"]
+                    ):
+                        # Altro orario di oggi già confermato: questo
+                        # non arriva (opzione in creazione promemoria).
                         continue
                     occ_id = occurrence_id(reminder, when)
                     existing = data["occurrences"].get(occ_id)
