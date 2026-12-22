@@ -37,6 +37,13 @@ async def _list(hass, connection, msg):
         connection.send_result(msg["id"], await manager.async_list(user_id, is_admin))
 
 
+async def _my_pending_count(hass, connection, msg):
+    manager = await _guard(hass, connection, msg)
+    if manager:
+        user_id, is_admin = _user(connection)
+        connection.send_result(msg["id"], await manager.async_my_pending_count(user_id, is_admin))
+
+
 async def _save(hass, connection, msg):
     manager = await _guard(hass, connection, msg)
     if not manager:
@@ -171,6 +178,7 @@ async def _test(hass, connection, msg):
 
 _COMMANDS = (
     ("list", {}, _list),
+    ("my_pending_count", {}, _my_pending_count),
     ("save", {
         vol.Required("title"): str,
         vol.Optional("reminder_id"): vol.Any(str, None),

@@ -491,6 +491,16 @@ class ReminderHubManager:
                 "now": now.isoformat(),
             }
 
+    async def async_my_pending_count(self, user_id: str | None, is_admin: bool) -> dict[str, Any]:
+        """Conteggio personale da gestire per il badge (solo destinatario)."""
+        data = await self.async_list(user_id, is_admin)
+        ids = {x["reminder_id"] for x in data["reminders"]
+               if x.get("is_recipient") and x.get("enabled") and not x.get("is_paused")}
+        count = sum(1 for o in data["occurrences"]
+                    if o.get("status") in ("pending", "snoozed")
+                    and o.get("reminder_id") in ids)
+        return {"count": count}
+
     async def async_set_recipient_users(
         self, service: str, user_ids: Any, user_id: str | None, is_admin: bool
     ) -> dict[str, Any]:
