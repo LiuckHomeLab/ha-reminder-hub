@@ -1,4 +1,4 @@
-// Reminder Hub Panel v0.1.20
+// Reminder Hub Panel v0.1.21
 // Editor in modale, destinatari a tendina con nomi leggibili, più orari
 // nello stesso promemoria con conferma separata per occorrenza.
 // Oggi/Prossimi/Fatti solo destinatario; Gestione ⚙️ separata.
@@ -140,10 +140,9 @@ class ReminderHubPanel extends HTMLElement {
   _syncMenu(){
     const btn=this.shadowRoot?.querySelector("ha-menu-button");
     if(btn){ btn.hass=this._hass; btn.narrow=this._isNarrow(); }
-    const bar=this.shadowRoot?.querySelector(".topbar");
-    if(bar) bar.classList.toggle("visibile",this._isNarrow());
     const fallback=this.shadowRoot?.querySelector(".menu-fallback");
-    if(fallback) fallback.style.display=customElements.get("ha-menu-button")?"none":"";
+    if(fallback) fallback.style.display=
+      (!customElements.get("ha-menu-button") && this._isNarrow())?"grid":"none";
   }
   async _load(){
     try{ this._data = await this._hass.callWS({type:"reminder_hub/list"}); this._error=""; }
@@ -196,6 +195,18 @@ class ReminderHubPanel extends HTMLElement {
       ? people.map(person=>`<span class="tag">👤 ${esc(person.name)}${current&&person.id===this._data?.current_user_id?" · tu":""}</span>`).join(" ")
       : `<span class="tag">Nessuna persona</span>`;
   }
+  _peopleInline(people,current=true){
+    if(!(people||[]).length) return `<span class="who-none">Nessuna persona</span>`;
+    const palette=[["#0091c9","#673ab7"],["#0091c9","#22c55e"],
+      ["#f59e0b","#ea580c"],["#ec4899","#8b5cf6"],["#14b8a6","#0ea5e9"]];
+    return people.map(person=>{
+      const name=String(person.name||"?");
+      const seed=[...String(person.id||name)].reduce((a,c)=>a+c.charCodeAt(0),0);
+      const [a,b]=palette[seed%palette.length];
+      const me=current&&person.id===this._data?.current_user_id;
+      return `<span class="who${me?" me":""}"><span class="dot" style="background:linear-gradient(135deg,${a},${b})">${esc(name.trim().charAt(0).toUpperCase()||"?")}</span>${esc(name)}${me?" · tu":""}</span>`;
+    }).join(" · ");
+  }
   _targetHtml(option){
     const people=this._data?.people||[];
     const selected=new Set(option.user_ids||[]);
@@ -242,14 +253,14 @@ class ReminderHubPanel extends HTMLElement {
     } else if(option.kind!=="phone"){
       controls=`<div class="members-box"><div class="members-title">${option.kind==="group"?"Membri del gruppo":"Persone associate"}</div><div class="small">Modificabile da un amministratore.</div></div>`;
     }
-    return `<div class="item"><div class="icon">${icon}</div><div class="grow">
-      <div class="title">${esc(option.name)} ${doorbell?'<span class="state later">Avanzato</span>':option.people?.length?'<span class="state done">✓</span>':'<span class="state due">Da associare</span>'}</div>
-      <div class="small">${esc(option.service)}${option.available===false?" · servizio non disponibile ora":""}</div>
-      <div class="small">${note}</div>
-      ${option.kind==="phone"&&!doorbell?`<div class="occ-row">${this._peopleChips(option.people)}</div>`:""}
+    return `<div class="item"><div class="rem-head"><div class="icon">${icon}</div><div class="grow">
+      <div class="title" title="${esc(option.name)}">${esc(option.name)}</div>
+      <div class="small meta">${esc(option.service)}${option.available===false?" · servizio non disponibile ora":""}<br>${note}</div></div>
+      ${doorbell?'<span class="state later">Avanzato</span>':option.people?.length?'<span class="state done">✓</span>':'<span class="state due">Da associare</span>'}</div>
+      ${option.kind==="phone"&&!doorbell?`<div class="small meta">${this._peopleInline(option.people)}</div>`:""}
       ${controls}
       ${visibilityControl}
-    </div></div>`;
+    </div>`;
   }
   _render(){
     const data=this._data, open=this._openOccurrences();
@@ -275,23 +286,27 @@ class ReminderHubPanel extends HTMLElement {
           : !(r.recipient_people||[]).length
             ? "⚠️ nessuna persona associata ai destinatari"
             : "";
-        const pauseChip=r.is_paused
-          ? `<div class="occ-row"><span class="state paused-s">⏸ In pausa fino a ${fmtDay(r.paused_until)}${r.paused_by_name?` · da ${esc(r.paused_by_name)}`:""}</span></div>` : "";
-        const skipChip=!r.is_paused&&r.skipped_next
-          ? `<div class="occ-row"><span class="state skipped-s">⏭ Saltata · ${fmtWhen(r.skipped_next.scheduled_at)}${r.skipped_next.by_name?` · da ${esc(r.skipped_next.by_name)}`:""}</span></div>` : "";
+        const statusPills=[
+          r.is_paused?`<span class="state paused-s">⏸ In pausa fino a ${fmtDay(r.paused_until)}${r.paused_by_name?` · da ${esc(r.paused_by_name)}`:""}</span>`:"",
+          r.is_paused?`<span class="state later">Riprende ${r.resume_at?fmtWhen(r.resume_at):"—"}</span>`:"",
+          !r.is_paused&&r.skipped_next?`<span class="state skipped-s">⏭ Saltata · ${fmtWhen(r.skipped_next.scheduled_at)}${r.skipped_next.by_name?` · da ${esc(r.skipped_next.by_name)}`:""}</span>`:"",
+        ].filter(Boolean).join("");
         const manageState=r.is_paused
-          ? `<span class="state paused-s">Riprende ${r.resume_at?fmtDay(r.resume_at):"—"}</span>`
+          ? `<span class="state paused-s">⏸ Pausa</span>`
           : `<span class="state later">${r.enabled?fmtWhen(r.next_at):"Disattivo"}</span>`;
-        return `<div class="item${r.is_paused?" paused":""}"><div class="icon">${esc(r.icon)}</div><div class="grow">
-          <div class="title">${esc(r.title)}</div>
-          <div class="small">${recurrenceLabel(r)} · ${reminderTimes(r).map(esc).join(" · ")} · ${vis}</div>
-          <div class="small">Destinatari: ${names.length?names.map(esc).join(", "):"nessuno"}${warn?` · ${warn}`:""}</div>
-          <div class="occ-row">${this._peopleChips(r.recipient_people)}</div>
-          ${pauseChip}${skipChip}
-        </div>
-        ${manageState}
-        ${r.can_edit?`<button class="ghost" data-act="edit" data-id="${r.reminder_id}">Modifica</button>`:""}
-        ${r.can_delete?`<button class="danger" data-act="delete" data-id="${r.reminder_id}">Elimina</button>`:""}
+        const recipientsLine=names.length
+          ? `${names.map(esc).join(", ")}${(r.recipient_people||[]).length?` — ${this._peopleInline(r.recipient_people)}`:""}`
+          : "nessuno";
+        return `<div class="item${r.is_paused?" paused":""}"><div class="rem-head"><div class="icon">${esc(r.icon)}</div><div class="grow">
+          <div class="title" title="${esc(r.title)}">${esc(r.title)}</div>
+          <div class="small meta">${recurrenceLabel(r)} · ${reminderTimes(r).map(esc).join(" · ")} · ${vis}<br>
+          Destinatari: ${recipientsLine}${warn?` · ${warn}`:""}</div></div>
+          ${manageState}</div>
+          ${statusPills?`<div class="status">${statusPills}</div>`:""}
+          ${(r.can_edit||r.can_delete)?`<div class="acts">
+            ${r.can_edit?`<button class="ghost sm" data-act="edit" data-id="${r.reminder_id}">Modifica</button>`:""}
+            ${r.can_delete?`<button class="danger sm" data-act="delete" data-id="${r.reminder_id}">Elimina</button>`:""}
+          </div>`:""}
         </div>`;
       }).join(""):`<p class="muted">Nessun promemoria da gestire.</p>`;
     } else if(this._tab==="done"){
@@ -308,7 +323,7 @@ class ReminderHubPanel extends HTMLElement {
           auto_deleted_after_done:["✓",`Fatto ed eliminato${by} · ${fmtWhen(h.at)}`],
         };
         const [icon,text]=rows[h.event]||["✓",fmtWhen(h.at)];
-        return `<div class="item"><div class="icon">${icon}</div><div class="grow"><div class="title">${esc(h.title)}</div><div class="small">${text}</div></div></div>`;
+        return `<div class="hist"><div class="icon">${icon}</div><div class="grow"><div class="title" title="${esc(h.title)}">${esc(h.title)}</div><div class="small meta">${text}</div></div></div>`;
       };
       listHtml = hist.length ? hist.map(histRow).join("")
         : `<p class="muted">Nessun promemoria fatto.</p>`;
@@ -325,70 +340,83 @@ class ReminderHubPanel extends HTMLElement {
         const dones=doneToday.filter(o=>o.reminder_id===r.reminder_id)
           .sort((a,b)=>String(a.scheduled_at).localeCompare(String(b.scheduled_at)));
         if(r.is_paused){
-          return `<div class="item paused"><div class="icon">${esc(r.icon)}</div><div class="grow">
-            <div class="title">${esc(r.title)}</div>
-            <div class="small">${recurrenceLabel(r)} · ${reminderTimes(r).map(esc).join(" · ")}</div>
-            <div class="occ-row"><span class="state paused-s">⏸ In pausa fino a ${fmtDay(r.paused_until)}${r.paused_by_name?` · da ${esc(r.paused_by_name)}`:""}</span></div>
-            <div class="occ-row"><span class="state later">Riprende ${r.resume_at?fmtWhen(r.resume_at):"—"}</span></div>
-            ${r.can_confirm?`<div class="actions"><button class="main" data-act="resume" data-id="${r.reminder_id}">▶ Riprendi ora</button><button class="main ghost" data-act="pause-open" data-id="${r.reminder_id}">Cambia periodo</button></div>`:""}
-          </div><span class="state paused-s">⏸ Pausa</span></div>`;
+          return `<div class="item paused"><div class="rem-head"><div class="icon">${esc(r.icon)}</div><div class="grow">
+            <div class="title" title="${esc(r.title)}">${esc(r.title)}</div>
+            <div class="small meta">${recurrenceLabel(r)} · ${reminderTimes(r).map(esc).join(" · ")}<br>${this._peopleInline(r.recipient_people)}</div></div>
+            <span class="state paused-s">⏸ Pausa</span></div>
+            <div class="status"><span class="state paused-s">⏸ In pausa fino a ${fmtDay(r.paused_until)}${r.paused_by_name?` · da ${esc(r.paused_by_name)}`:""}</span><span class="state later">Riprende ${r.resume_at?fmtWhen(r.resume_at):"—"}</span></div>
+            ${r.can_confirm?`<div class="acts"><button class="done-btn sm" data-act="resume" data-id="${r.reminder_id}">▶ Riprendi ora</button><button class="ghost sm" data-act="pause-open" data-id="${r.reminder_id}">Cambia periodo</button></div>`:""}
+          </div>`;
         }
         const state = occs.length ? `<span class="state due">${occs.length} da fare</span>`
           : dones.length && this._tab==="today" ? `<span class="state done">✓ Fatto</span>`
           : `<span class="state later">${r.enabled?fmtWhen(r.next_at):"Disattivo"}</span>`;
-        const occRows = occs.map(occ=>`<div class="occ-row">
-            <span class="state due">${occ.status==="snoozed"?`Rimandato · ${fmtWhen(occ.snooze_until)}`:`Da fare · ${fmtWhen(occ.scheduled_at)}`}</span>
-          </div>
-          ${r.can_confirm?`<div class="actions"><button class="main" data-act="done" data-id="${occ.occurrence_id}">✓ Fatto</button>${r.allow_snooze?`<button class="main ghost" data-act="snooze-open" data-id="${occ.occurrence_id}" data-reminder="${r.reminder_id}">Rimanda ▾</button>`:""}</div>`:""}`).join("");
-        const doneRows = this._tab==="today" ? dones.map(done=>`<div class="occ-row"><span class="state done">✓ Fatto · ${fmtWhen(done.scheduled_at)}</span></div>`).join("") : "";
-        const nextRows = !occs.length ? `
-          ${r.skipped_next?`<div class="occ-row"><span class="state skipped-s">⏭ Saltata · ${fmtWhen(r.skipped_next.scheduled_at)}${r.skipped_next.by_name?` · da ${esc(r.skipped_next.by_name)}`:""}</span></div>`:""}
-          <div class="occ-row"><span class="state later">Prossima · ${fmtWhen(r.next_at)}</span></div>` : "";
+        const occPills = occs.map(occ=>`<span class="state due">${occ.status==="snoozed"?`Rimandato · ${fmtWhen(occ.snooze_until)}`:`Da fare · ${fmtWhen(occ.scheduled_at)}`}</span>`).join("");
+        const donePills = this._tab==="today" ? dones.map(done=>`<span class="state done">✓ Fatto · ${fmtWhen(done.scheduled_at)}</span>`).join("") : "";
+        const nextPills = !occs.length ? `
+          ${r.skipped_next?`<span class="state skipped-s">⏭ Saltata · ${fmtWhen(r.skipped_next.scheduled_at)}${r.skipped_next.by_name?` · da ${esc(r.skipped_next.by_name)}`:""}</span>`:""}
+          <span class="state later">Prossima · ${fmtWhen(r.next_at)}</span>` : "";
+        const occButtons = r.can_confirm ? occs.map(occ=>{
+          const suffix=occs.length>1?` ${fmtWhen(occ.scheduled_at)}`:"";
+          const snoozeLabel=occs.length>1?`Rimanda${suffix} ▾`:"Rimanda ▾";
+          return `<button class="done-btn sm" data-act="done" data-id="${occ.occurrence_id}">✓ Fatto${suffix}</button>${r.allow_snooze?`<button class="ghost sm" data-act="snooze-open" data-id="${occ.occurrence_id}" data-reminder="${r.reminder_id}">${snoozeLabel}</button>`:""}`;
+        }).join("") : "";
         // Salta prossima: nascosto una tantum; con salto futuro
         // diventa Annulla salto. Pausa sempre al destinatario.
         const skipBtn = r.skipped_next?.occurrence_id
           ? `<button class="ghost sm" data-act="unskip" data-id="${r.skipped_next.occurrence_id}">↩ Annulla salto</button>`
           : (r.recurrence!=="once" && r.skip_target)
             ? `<button class="ghost sm" data-act="skip-open" data-id="${r.reminder_id}">⏭ Salta prossima</button>` : "";
-        const secondRow = r.can_confirm
-          ? `<div class="actions2">${skipBtn}<button class="ghost sm" data-act="pause-open" data-id="${r.reminder_id}">⏸ Pausa…</button></div>` : "";
-        return `<div class="item"><div class="icon">${esc(r.icon)}</div><div class="grow">
-          <div class="title">${esc(r.title)}</div>
-          <div class="small">${recurrenceLabel(r)} · ${reminderTimes(r).map(esc).join(" · ")}</div>
-          <div class="occ-row">${this._peopleChips(r.recipient_people)}</div>
-          ${doneRows}${occRows}${nextRows}${secondRow}</div>
-          ${state}
+        const actButtons = r.can_confirm
+          ? `${occButtons}${skipBtn}<button class="ghost sm" data-act="pause-open" data-id="${r.reminder_id}">⏸ Pausa…</button>` : "";
+        return `<div class="item"><div class="rem-head"><div class="icon">${esc(r.icon)}</div><div class="grow">
+          <div class="title" title="${esc(r.title)}">${esc(r.title)}</div>
+          <div class="small meta">${recurrenceLabel(r)} · ${reminderTimes(r).map(esc).join(" · ")}<br>${this._peopleInline(r.recipient_people)}</div></div>
+          ${state}</div>
+          <div class="status">${donePills}${occPills}${nextPills}</div>
+          ${actButtons?`<div class="acts">${actButtons}</div>`:""}
         </div>`;
       }).join("") : `<p class="muted">Nessun promemoria per te qui.</p>`;
     }
+    if(!data) listHtml=this._error?"":`<p class="muted">Caricamento promemoria…</p>`;
     this.shadowRoot.innerHTML=`<style>
-      :host{display:block;background:#0b0f14;color:#f4f7fa;font-family:Inter,system-ui,sans-serif;min-height:100%}
+      :host{display:block;background:radial-gradient(520px 240px at 12% -60px,rgba(0,145,201,.30),transparent 65%),radial-gradient(520px 240px at 92% -60px,rgba(103,58,183,.30),transparent 65%),#0b0f14;color:#f4f7fa;font-family:Inter,system-ui,sans-serif;min-height:100%}
       *{box-sizing:border-box}
-      .wrap{max-width:980px;margin:auto;padding:22px}.top{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap}
-      .topbar{display:none;align-items:center;gap:8px;margin-bottom:10px}.topbar.visibile{display:flex}
-      .menu-fallback{width:44px;height:44px;padding:0;display:none;place-items:center;background:transparent;color:#fff;font-size:24px}
-      .topbar.visibile .menu-fallback{display:grid}
-      .brand{display:flex;gap:13px;align-items:center}.logo{width:50px;height:50px;border-radius:15px;background:#f4f6f8;display:grid;place-items:center;font-size:26px;flex:none}.logo svg{width:40px;height:40px;display:block}
+      .wrap{max-width:980px;margin:auto;padding:18px 16px 22px}
+      .top{display:flex;align-items:center;gap:10px}
+      ha-menu-button{flex:none}
+      .menu-fallback{width:40px;height:40px;padding:0;display:none;place-items:center;background:transparent;color:#fff;font-size:22px;flex:none}
+      .logo{width:44px;height:44px;border-radius:13px;background:#f4f6f8;display:grid;place-items:center;flex:none;box-shadow:0 6px 18px rgba(0,0,0,.35)}.logo svg{width:34px;height:34px;display:block}
+      .top h1{margin:0;font-size:21px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .newrow{display:flex;margin-top:14px}
       .muted,.small{color:#9fb0c0}.small{font-size:13px;margin-top:3px;line-height:1.45}
       button{border:0;border-radius:999px;padding:10px 16px;background:#ffb020;color:#201400;font-weight:800;cursor:pointer;font:inherit}
       button.ghost{background:#1b2633;color:#fff;border:1px solid #2b3a4a}
       button.danger{background:transparent;color:#ff8a8a;border:1px solid #5a2b2b}
-      .card{background:#141d28;border:1px solid #243243;border-radius:22px;padding:18px;margin-top:18px}
-      .tabs{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.chip{padding:8px 12px;border-radius:999px;background:#1e2a39;color:#cbd8e5;font-weight:700;cursor:pointer;border:0}
+      .card{background:#141d28;border:1px solid #243243;border-radius:20px;padding:13px;margin-top:14px;box-shadow:0 10px 28px rgba(0,0,0,.32)}
+      .tabs{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 8px}.chip{padding:8px 12px;border-radius:999px;background:#1e2a39;color:#cbd8e5;font-weight:700;cursor:pointer;border:0}
       .chip.on{background:#ffb020;color:#201400}
-      .item{display:flex;gap:12px;align-items:flex-start;padding:14px;border:1px solid #26364a;border-radius:17px;margin:10px 0;background:#101923;flex-wrap:wrap}
-      .icon{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;font-size:23px;background:#24344a;flex:none}
-      .grow{flex:1;min-width:180px}.title{font-weight:850}
-      .state{font-size:12px;font-weight:850;padding:6px 9px;border-radius:999px;white-space:nowrap}.due{background:#4a2b10;color:#ffb86b}
+      .item{display:block;padding:11px 12px;border:1px solid #243243;border-radius:17px;margin:9px 0 0;background:#141d28;box-shadow:0 8px 22px rgba(0,0,0,.26)}
+      .rem-head{display:flex;gap:10px;align-items:center}
+      .icon{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:19px;background:#24344a;flex:none}
+      .grow{flex:1;min-width:0}.title{font-weight:850;font-size:15.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .meta{font-size:12.5px;margin-top:1px;line-height:1.45}
+      .who{color:#cbd8e5;font-weight:700;white-space:nowrap}.who.me{color:#ffb86b}
+      .who-none{color:#9fb0c0}
+      .dot{display:inline-grid;place-items:center;width:16px;height:16px;border-radius:50%;font-size:9.5px;font-weight:900;color:#fff;vertical-align:-3px;margin-right:3px}
+      .who.me .dot{box-shadow:0 0 0 2px rgba(255,176,32,.55)}
+      .status{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+      .hist{display:flex;gap:10px;align-items:center;background:#101923;border:1px solid #26364a;border-radius:14px;padding:9px 11px;margin-top:8px}
+      .hist .icon{width:32px;height:32px;font-size:16px;border-radius:9px}
+      .state{font-size:11.5px;font-weight:850;padding:4px 9px;border-radius:999px;white-space:nowrap}.due{background:#4a2b10;color:#ffb86b}
       .done{background:#123d2b;color:#63e6a4}.later{background:#26344a;color:#b9c9dc}
       .paused-s{background:#2e2447;color:#c4b5fd}
       .skipped-s{background:#26344a;color:#b9c9dc;text-decoration:line-through}
       .item.paused{opacity:.85;border-style:dashed}
-      .actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:11px}
-      .actions .main{flex:1;min-width:118px;padding:12px 10px}
-      .actions2{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
-      .actions2 button{flex:1;min-width:118px}
-      button.sm{padding:8px 13px;font-size:14px}
+      .acts{display:flex;gap:7px;flex-wrap:wrap;margin-top:9px}
+      .acts button{padding:7px 13px;font-size:13.5px;flex:none}
+      .acts .done-btn{background:#123d2b;color:#63e6a4;border:1px solid #1f6b4a;box-shadow:none}
+      button.sm{padding:7px 13px;font-size:13.5px}
       .sheet-opt{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:#101923;border:1px solid #26364a;color:#fff;border-radius:16px;padding:15px 16px;margin-top:10px;font-weight:800}
       .sheet-opt .when{margin-left:auto;color:#ffb86b;font-weight:850;white-space:nowrap}
       .sheet-opt small{display:block;color:#9fb0c0;font-weight:600;margin-top:2px}
@@ -399,17 +427,18 @@ class ReminderHubPanel extends HTMLElement {
       .computed b{color:#ffb86b}
       .toast{background:#123d2b;border:1px solid #1f6b4a;color:#c9f5dd;border-radius:14px;padding:12px 14px;margin-top:12px;font-size:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
       .toast b{color:#63e6a4}.toast button{margin-left:auto;background:transparent;color:#63e6a4;padding:4px 8px}
-      .occ-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:9px}
+      .occ-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px}
       .occ-actions{display:inline-flex;gap:7px;flex-wrap:wrap}.occ-actions button{padding:7px 12px}
-      .head-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-      .gear{width:48px;height:48px;padding:0;display:grid;place-items:center;background:#1b2633;color:#fff;border:1px solid #2b3a4a;font-size:23px}
+      .gear{width:42px;height:42px;padding:0;display:grid;place-items:center;background:#1b2633;color:#cbd8e5;border:1px solid #2b3a4a;font-size:19px;flex:none}
       .people-picker{display:flex;gap:8px;flex-wrap:wrap;margin-top:11px}
       .members-box{margin-top:13px;padding:13px;border:1px solid #4a3a16;border-radius:15px;background:#1b160c}
       .members-title{font-weight:900}
       .member-chip{min-height:44px;padding:10px 15px;border:1px solid #3a4a5f}
       .advanced{margin-top:16px;border:1px solid #3a2d16;border-radius:16px;padding:12px;background:#171208}
       .advanced summary{cursor:pointer;font-weight:850;color:#ffb86b}
-      .manage-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.manage-head h2{margin:0;flex:1}
+      .manage-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.manage-head h2{margin:0;flex:1;font-size:18px}
+      .manage-head .ghost{padding:7px 13px;font-size:13.5px}
+      .card .tabs{margin-top:10px}.card>.tabs:first-child{margin-top:0}
       .error{background:#4a1717;border:1px solid #8a2b2b;padding:12px;border-radius:14px;margin-top:14px}
       label{display:block;font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:#91a5ba;font-weight:850;margin:16px 0 7px}
       input,select,textarea{width:100%;background:#0e1621;border:1px solid #2a3a4f;color:#fff;border-radius:13px;padding:12px;font:inherit;font-size:16px}
@@ -446,16 +475,14 @@ class ReminderHubPanel extends HTMLElement {
       .sheet-foot{flex:none;display:flex;gap:10px;padding:13px 18px calc(13px + env(safe-area-inset-bottom));border-top:1px solid #243243;background:#111a26;flex-wrap:wrap}
       .sheet-foot .save{flex:1;min-width:140px}
     </style><main class="wrap">
-      <nav class="topbar" aria-label="Navigazione pannello">
+      <header class="top">
         <ha-menu-button></ha-menu-button>
         <button class="menu-fallback" data-act="menu" aria-label="Apri menu">☰</button>
-      </nav>
-      <header class="top"><div class="brand"><div class="logo"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="rh-grad" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0091c9"/><stop offset="1" stop-color="#673ab7"/></linearGradient></defs><path d="M50 27 V19" fill="none" stroke="url(#rh-grad)" stroke-width="9.5" stroke-linecap="round"/><path d="M31 74 V51 C31 34 39 27 50 27 C61 27 69 34 69 51 V74" fill="none" stroke="url(#rh-grad)" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M23 74 H77" fill="none" stroke="#f5b301" stroke-width="9" stroke-linecap="round"/><path d="M42 83 Q50 90 58 83" fill="none" stroke="url(#rh-grad)" stroke-width="7.5" opacity=".55" stroke-linecap="round"/></svg></div><div>
-        <h1 style="margin:0">Reminder Hub</h1></div></div>
-        <div class="head-actions">
-          <button data-act="new">＋ Nuovo promemoria</button>
-          <button class="gear" data-act="manage" aria-label="Apri Gestione" title="Gestione">⚙️</button>
-        </div></header>
+        <div class="logo"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="rh-grad" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0091c9"/><stop offset="1" stop-color="#673ab7"/></linearGradient></defs><path d="M50 27 V19" fill="none" stroke="url(#rh-grad)" stroke-width="9.5" stroke-linecap="round"/><path d="M31 74 V51 C31 34 39 27 50 27 C61 27 69 34 69 51 V74" fill="none" stroke="url(#rh-grad)" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M23 74 H77" fill="none" stroke="#f5b301" stroke-width="9" stroke-linecap="round"/><path d="M42 83 Q50 90 58 83" fill="none" stroke="url(#rh-grad)" stroke-width="7.5" opacity=".55" stroke-linecap="round"/></svg></div>
+        <h1>Reminder Hub</h1>
+        <button class="gear" data-act="manage" aria-label="Apri Gestione" title="Gestione">⚙</button>
+      </header>
+      <div class="newrow"><button data-act="new">+ Nuovo promemoria</button></div>
       ${this._error&&!this._edit&&!this._sheet?`<div class="error">${esc(this._error)}</div>`:""}
       ${this._toast?`<div class="toast" role="status"><span>⏰ Rimandato a <b>${esc(this._toast.label)}</b></span><button data-act="unsnooze" data-id="${this._toast.occurrence_id}">Annulla</button></div>`:""}
       ${this._view==="manage"?`<section class="card" aria-label="Gestione Reminder Hub">
@@ -539,7 +566,7 @@ class ReminderHubPanel extends HTMLElement {
   _showToast(occurrenceId,label){
     this._toast={occurrence_id:occurrenceId,label};
     if(this._toastTimer) clearTimeout(this._toastTimer);
-    this._toastTimer=setTimeout(()=>{ this._toast=null; this._render(); },8000);
+    this._toastTimer=setTimeout(()=>{ this._toast=null; if(!this._edit&&!this._sheet) this._render(); },8000);
   }
   _editorHtml(){
     const r=this._edit, allOptions=this._recipientOptions();
@@ -830,5 +857,5 @@ class ReminderHubPanel extends HTMLElement {
     }catch(e){ this._error=e?.message||String(e); this._render(); }
   }
 }
-const PANEL_TAG = "reminder-hub-panel-0-1-20";
+const PANEL_TAG = "reminder-hub-panel-0-1-21";
 if (!customElements.get(PANEL_TAG)) customElements.define(PANEL_TAG, ReminderHubPanel);

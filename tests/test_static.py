@@ -202,3 +202,18 @@ def test_pause_skip_snooze_render_parity():
         assert service in services, service
     # Card Home: pausa/saltata non prossimo né da fare.
     assert "!r.is_paused" in card and "skipped_next" in card
+
+
+def test_compact_panel_and_notifications_card():
+    panel = (PKG / "frontend" / "reminder-hub-panel.js").read_text()
+    card = (PKG / "frontend" / "reminder-hub-card.js").read_text()
+    # Icona 38px, destinatari in linea, pill/azioni affiancate, niente
+    # pulsanti promemoria a tutta larghezza.
+    assert ".icon{width:38px;height:38px" in panel
+    assert "_peopleInline" in panel and 'class="who' in panel
+    assert ".status{display:flex" in panel and ".acts{display:flex" in panel
+    assert ".actions .main{flex:1" not in panel
+    assert ".actions2" not in panel and "topbar" not in panel
+    assert "+ Nuovo promemoria" in panel
+    assert ".ic{width:38px;height:38px" in card
+    assert "flex:1}" not in card.split("ReminderHubNotificationsCard")[1]

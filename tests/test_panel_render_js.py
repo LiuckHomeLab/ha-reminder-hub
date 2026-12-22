@@ -42,7 +42,7 @@ const window = { matchMedia: () => ({ matches: true }) };
 """
 
 SCENARIO = r"""
-const Panel = registry["reminder-hub-panel-0-1-20"];
+const Panel = registry["reminder-hub-panel-0-1-21"];
 const panel = new Panel();
 const people = [{id:"luca",name:"Luca"},{id:"giulia",name:"Giulia"}];
 const base = {
@@ -118,6 +118,13 @@ def test_panel_render_states():
     out = json.loads(result.stdout.strip().splitlines()[-1])
 
     today = out["today"]
+    # Layout compatto approvato: intestazione una riga, nuovo sotto,
+    # destinatari in linea col pallino, pill e azioni affiancate.
+    assert today.index("ha-menu-button") < today.index("<h1>Reminder Hub</h1>")
+    assert today.index("<h1>Reminder Hub</h1>") < today.index("+ Nuovo promemoria")
+    assert 'class="who me"' in today and "· tu" in today
+    assert 'class="dot"' in today and 'class="status"' in today
+    assert 'class="acts"' in today and 'class="actions"' not in today.split("pv-actions")[0]
     assert "Vitamina D" in today and "✓ Fatto" in today
     assert "Rimanda ▾" in today and "⏭ Salta prossima" in today
     assert "⏸ Pausa…" in today
@@ -130,7 +137,7 @@ def test_panel_render_states():
     assert "Cambia periodo" in upcoming
     assert "⏭ Saltata" in upcoming and "↩ Annulla salto" in upcoming
     # Una tantum: niente Salta prossima sulla sua riga, Pausa sì.
-    once_row = upcoming.split("UnaTantum")[1].split('class="item"')[0]
+    once_row = upcoming.rsplit("UnaTantum", 1)[1].split('class="item')[0]
     assert "Salta prossima" not in once_row and "Pausa…" in once_row
 
     done = out["done"]
@@ -139,6 +146,8 @@ def test_panel_render_states():
     assert "Rimandato a" in done
 
     manage = out["manage"]
+    assert 'class="acts"' in manage and ">Modifica</button>" in manage
+    assert ">Elimina</button>" in manage and "Destinatari: Famiglia —" in manage
     assert "In pausa fino a" in manage and "Riprende" in manage
     assert "⏭ Saltata" in manage
     assert "pause-open" not in manage and "skip-open" not in manage

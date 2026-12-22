@@ -1,4 +1,4 @@
-// Reminder Hub Card v0.1.20 — prossimo promemoria e da fare.
+// Reminder Hub Card v0.1.21 — prossimo promemoria e da fare.
 // Config: type: custom:reminder-hub-card, title opzionale.
 // Mostra solo promemoria destinati all'utente corrente (websocket
 // personale); Fatto solo al destinatario. Tocco: apre pannello.
@@ -168,27 +168,27 @@ class ReminderHubNotificationsCard extends HTMLElement {
         <div class="when">${timeOf(r.next_at)}</div></div></div>`;
     }).join(""):`<div class="empty">Nessuna altra notifica oggi</div>`;
     this.shadowRoot.innerHTML=`<style>
-      ha-card{padding:18px;max-width:980px;margin:0 auto}
+      ha-card{padding:14px;max-width:980px;margin:0 auto}
       h1{font-size:22px;margin:0 0 4px}
-      h2{font-size:15px;margin:20px 0 8px;color:var(--secondary-text-color)}
-      .item{display:flex;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--divider-color,rgba(127,127,127,.25))}
-      .ic{width:44px;height:44px;border-radius:13px;display:grid;place-items:center;font-size:22px;background:rgba(127,127,127,.14);flex:none}
-      .grow{flex:1;min-width:0}.name{font-weight:800;font-size:16px}
-      .small{color:var(--secondary-text-color);font-size:13px;margin-top:2px}
+      h2{font-size:15px;margin:14px 0 4px;color:var(--secondary-text-color)}
+      .item{display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--divider-color,rgba(127,127,127,.25))}
+      .ic{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:19px;background:rgba(127,127,127,.14);flex:none}
+      .grow{flex:1;min-width:0}.name{font-weight:850;font-size:15.5px}
+      .small{color:var(--secondary-text-color);font-size:12.5px;margin-top:1px;line-height:1.45}
       .when{font-weight:800;font-size:16px}
-      .actions{display:flex;gap:10px;margin:2px 0 12px 56px}
-      button{border:0;border-radius:999px;padding:11px 18px;font-weight:800;cursor:pointer;font-size:15px}
-      .done{background:#35c759;color:#06280f;flex:1}
-      .ghost{background:rgba(127,127,127,.18);color:var(--primary-text-color);flex:1}
-      .choices{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px 56px}
-      .choice{background:rgba(127,127,127,.18);color:var(--primary-text-color);padding:9px 14px}
-      .empty{color:var(--secondary-text-color);padding:14px 0}
+      .actions{display:flex;gap:7px;flex-wrap:wrap;margin:2px 0 10px 48px}
+      button{border:0;border-radius:999px;padding:7px 13px;font-weight:800;cursor:pointer;font-size:13.5px;flex:none}
+      .done{background:rgba(53,199,89,.18);color:#35c759;border:1px solid rgba(53,199,89,.45)}
+      .ghost{background:rgba(127,127,127,.18);color:var(--primary-text-color)}
+      .choices{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 10px 48px}
+      .choice{background:rgba(127,127,127,.18);color:var(--primary-text-color);padding:7px 12px}
+      .empty{color:var(--secondary-text-color);padding:10px 0}
       .error{background:rgba(255,69,58,.16);color:#ff6961;border-radius:12px;padding:10px 12px;margin:10px 0}
       @media(max-width:520px){.actions,.choices{margin-left:0}}
       @media(min-width:700px){.row{display:flex;align-items:center;gap:16px;border-top:1px solid var(--divider-color,rgba(127,127,127,.25));padding:6px 0;flex-wrap:wrap}
       .row .item{flex:1;border-top:0;padding:6px 0;min-width:260px}
-      .row .actions{margin:0;flex:none}.row .actions button{flex:none;padding:9px 18px}
-      .row .choices{margin:0 0 8px 56px;width:100%}}
+      .row .actions{margin:0;flex:none}.row .actions button{flex:none;padding:7px 13px}
+      .row .choices{margin:0 0 8px 48px;width:100%}}
     </style><ha-card>
       ${this._error?`<div class="error">${esc(this._error)}</div>`:""}
       ${!this._data?`<div class="empty">Caricamento…</div>`:`
