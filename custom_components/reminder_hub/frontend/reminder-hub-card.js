@@ -1,4 +1,4 @@
-// Reminder Hub Card v0.1.21 — prossimo promemoria e da fare.
+// Reminder Hub Card v0.1.22 — prossimo promemoria e da fare.
 // Config: type: custom:reminder-hub-card, title opzionale.
 // Mostra solo promemoria destinati all'utente corrente (websocket
 // personale); Fatto solo al destinatario. Tocco: apre pannello.
@@ -54,14 +54,14 @@ class ReminderHubCard extends HTMLElement {
       : next ? `Prossimo: ${esc(next.icon||"🔔")} ${esc(next.title)} ${fmtWhen(next.next_at)}`
       : "Nessun promemoria per te in programma";
     this.shadowRoot.innerHTML=`<style>
-      ha-card{padding:16px;cursor:pointer}
+      ha-card{padding:16px;cursor:pointer;background:#1B1C1E;color:#F5F5F5;border:1px solid rgba(255,255,255,.09);border-radius:18px}
       .row{display:flex;gap:13px;align-items:center}
       .icon{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;font-size:23px;background:#f4f6f8;flex:none}.icon svg{width:37px;height:37px;display:block}
       .grow{flex:1;min-width:0}.title{font-weight:850;font-size:17px}
-      .small{color:var(--secondary-text-color);font-size:13px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-      .badge{font-size:12px;font-weight:850;padding:6px 9px;border-radius:999px;background:#4a2b10;color:#ffb86b}
-      .ok{background:rgba(53,199,89,.16);color:#35c759}
-      button{border:0;border-radius:999px;padding:9px 14px;background:#ffb020;color:#201400;font-weight:800;cursor:pointer}
+      .small{color:#A8ADB3;font-size:13px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .badge{font-size:12px;font-weight:850;padding:6px 9px;border-radius:999px;background:rgba(251,191,36,.14);color:#FBBF24}
+      .ok{background:rgba(52,211,153,.14);color:#34D399}
+      button{border:0;border-radius:14px;padding:9px 14px;background:linear-gradient(120deg,#1F4E5F,#2F4F74 55%,#4B3F6E);color:#fff;font-weight:800;cursor:pointer}
     </style><ha-card><div class="row">
       <div class="icon"><svg viewBox="0 0 100 100" aria-hidden="true"><defs><linearGradient id="rh-grad" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0091c9"/><stop offset="1" stop-color="#673ab7"/></linearGradient></defs><path d="M50 27 V19" fill="none" stroke="url(#rh-grad)" stroke-width="9.5" stroke-linecap="round"/><path d="M31 74 V51 C31 34 39 27 50 27 C61 27 69 34 69 51 V74" fill="none" stroke="url(#rh-grad)" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M23 74 H77" fill="none" stroke="#f5b301" stroke-width="9" stroke-linecap="round"/><path d="M42 83 Q50 90 58 83" fill="none" stroke="url(#rh-grad)" stroke-width="7.5" opacity=".55" stroke-linecap="round"/></svg></div>
       <div class="grow"><div class="title">${esc(this._config.title)}</div>
@@ -168,24 +168,24 @@ class ReminderHubNotificationsCard extends HTMLElement {
         <div class="when">${timeOf(r.next_at)}</div></div></div>`;
     }).join(""):`<div class="empty">Nessuna altra notifica oggi</div>`;
     this.shadowRoot.innerHTML=`<style>
-      ha-card{padding:14px;max-width:980px;margin:0 auto}
+      ha-card{padding:14px;max-width:980px;margin:0 auto;background:#1B1C1E;color:#F5F5F5;border:1px solid rgba(255,255,255,.09);border-radius:18px}
       h1{font-size:22px;margin:0 0 4px}
-      h2{font-size:15px;margin:14px 0 4px;color:var(--secondary-text-color)}
-      .item{display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--divider-color,rgba(127,127,127,.25))}
-      .ic{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:19px;background:rgba(127,127,127,.14);flex:none}
+      h2{font-size:15px;margin:14px 0 4px;color:#A8ADB3}
+      .item{display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid rgba(255,255,255,.09)}
+      .ic{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-size:19px;background:#232527;flex:none}
       .grow{flex:1;min-width:0}.name{font-weight:850;font-size:15.5px}
-      .small{color:var(--secondary-text-color);font-size:12.5px;margin-top:1px;line-height:1.45}
+      .small{color:#A8ADB3;font-size:12.5px;margin-top:1px;line-height:1.45}
       .when{font-weight:800;font-size:16px}
       .actions{display:flex;gap:7px;flex-wrap:wrap;margin:2px 0 10px 48px}
-      button{border:0;border-radius:999px;padding:7px 13px;font-weight:800;cursor:pointer;font-size:13.5px;flex:none}
-      .done{background:rgba(53,199,89,.18);color:#35c759;border:1px solid rgba(53,199,89,.45)}
-      .ghost{background:rgba(127,127,127,.18);color:var(--primary-text-color)}
+      button{border:0;border-radius:14px;padding:7px 13px;font-weight:800;cursor:pointer;font-size:13.5px;flex:none}
+      .done{background:rgba(52,211,153,.14);color:#34D399;border:1px solid rgba(52,211,153,.35)}
+      .ghost{background:#232527;color:#F5F5F5;border:1px solid rgba(255,255,255,.09)}
       .choices{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 10px 48px}
-      .choice{background:rgba(127,127,127,.18);color:var(--primary-text-color);padding:7px 12px}
-      .empty{color:var(--secondary-text-color);padding:10px 0}
-      .error{background:rgba(255,69,58,.16);color:#ff6961;border-radius:12px;padding:10px 12px;margin:10px 0}
+      .choice{background:#232527;color:#F5F5F5;border:1px solid rgba(255,255,255,.09);border-radius:999px;padding:7px 12px}
+      .empty{color:#A8ADB3;padding:10px 0}
+      .error{background:rgba(248,113,113,.14);color:#F87171;border-radius:12px;padding:10px 12px;margin:10px 0}
       @media(max-width:520px){.actions,.choices{margin-left:0}}
-      @media(min-width:700px){.row{display:flex;align-items:center;gap:16px;border-top:1px solid var(--divider-color,rgba(127,127,127,.25));padding:6px 0;flex-wrap:wrap}
+      @media(min-width:700px){.row{display:flex;align-items:center;gap:16px;border-top:1px solid rgba(255,255,255,.09);padding:6px 0;flex-wrap:wrap}
       .row .item{flex:1;border-top:0;padding:6px 0;min-width:260px}
       .row .actions{margin:0;flex:none}.row .actions button{flex:none;padding:7px 13px}
       .row .choices{margin:0 0 8px 48px;width:100%}}
