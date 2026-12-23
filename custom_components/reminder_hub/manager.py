@@ -736,6 +736,10 @@ class ReminderHubManager:
             _, catalog_by_id, _ = await self._recipient_catalog(data)
             if not can_confirm(reminder, user_id, catalog_by_id):
                 raise ReminderError("solo il destinatario può confermare questo promemoria")
+            if occ.get("status") == status:
+                # Idempotenza: doppio tocco/retry sulla stessa
+                # occorrenza già risolta così, niente secondo log.
+                return dict(occ)
             occ["status"] = status
             occ["next_retry_at"] = None
             occ["snooze_until"] = None
@@ -815,6 +819,79 @@ class ReminderHubManager:
             result = dict(occ)
         self._notify_listeners()
         return result
+
+    async def async_phone_target(
+        self, identifier: str, user_id: str | None, action: str
+    ) -> dict | None:
+        """Occorrenza bersaglio di Fatto/Rimanda dal widget telefono.
+
+        ``identifier`` è un ``reminder_id`` (più vecchia occorrenza
+        aperta; per Rimanda la più vecchia non già rimandata) oppure
+        un ``occurrence_id`` esatto. Solo destinatario effettivo:
+        ``PermissionError`` se l'utente non lo è (proprietario, admin
+        e Tutti senza bypass, come pannello e notifiche),
+        ``ReminderError`` (``ValueError``) se il promemoria non
+        esiste. ``None`` = nulla da fare, azione idempotente: già
+        risolta, già rimandata, oppure promemoria auto-eliminato dopo
+        una conferma dello stesso utente.
+        """
+        if not user_id:
+            raise PermissionError(
+                "solo il destinatario può gestire questo promemoria"
+            )
+        identifier = str(identifier or "").strip()
+        if not identifier:
+            raise ReminderError("promemoria non trovato")
+        async with self._lock:
+            data = await self._loaded()
+            _, catalog_by_id, _ = await self._recipient_catalog(data)
+
+            def check_recipient(reminder: dict) -> None:
+                if not can_confirm(reminder, user_id, catalog_by_id):
+                    raise PermissionError(
+                        "solo il destinatario può gestire questo promemoria"
+                    )
+
+            occ = data["occurrences"].get(identifier)
+            if occ is not None:
+                reminder = data["reminders"].get(occ.get("reminder_id"))
+                if reminder is None:
+                    raise ReminderError("promemoria non trovato")
+                check_recipient(reminder)
+                if occ.get("status") not in OPEN_STATUSES:
+                    return None
+                if action == "snooze" and occ.get("status") == "snoozed":
+                    return None
+                return dict(occ)
+            reminder = data["reminders"].get(identifier)
+            if reminder is None:
+                # Auto-eliminato dopo il Fatto dello stesso utente:
+                # un retry è un no-op, non un errore. Lo storico di
+                # altri utenti non rivela nulla.
+                if any(
+                    entry.get("reminder_id") == identifier
+                    and entry.get("by") == user_id
+                    and entry.get("event") in ("done", "auto_deleted_after_done")
+                    for entry in data["history"]
+                ):
+                    return None
+                raise ReminderError("promemoria non trovato")
+            check_recipient(reminder)
+            open_occs = [
+                o for o in data["occurrences"].values()
+                if o.get("reminder_id") == identifier
+                and o.get("status") in OPEN_STATUSES
+            ]
+            open_occs.sort(key=lambda o: (
+                dt_util.parse_datetime(o.get("scheduled_at") or "")
+                or dt_util.now(),
+                str(o.get("occurrence_id") or ""),
+            ))
+            if action == "snooze":
+                open_occs = [
+                    o for o in open_occs if o.get("status") == "pending"
+                ]
+            return dict(open_occs[0]) if open_occs else None
 
     async def async_unsnooze(self, occ_id: str, user_id, is_admin) -> dict:
         """Annulla rimando (toast): torna da fare, solo destinatario."""

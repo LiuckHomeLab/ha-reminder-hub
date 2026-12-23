@@ -30,6 +30,7 @@ from .const import (
     VERSION,
 )
 from .manager import ReminderHubManager, get_manager
+from .phone_api import ReminderHubPhoneApi
 from .reminders import ReminderError
 from .websocket import async_register_websocket
 
@@ -208,7 +209,16 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     manager = ReminderHubManager(hass, dict(entry.options or {}))
-    hass.data.setdefault(DOMAIN, {})["manager"] = manager
+    data = hass.data.setdefault(DOMAIN, {})
+    data["manager"] = manager
+    # API interna per Habix Home (widget telefono): solo in processo,
+    # nessun servizio/websocket nuovo. Tracciata per entry così
+    # l'unload di una entry non la toglie alle altre.
+    data.setdefault("_managers", {})[entry.entry_id] = manager
+    data.setdefault("_phone_apis", {})[entry.entry_id] = (
+        ReminderHubPhoneApi(manager)
+    )
+    data["phone_api"] = data["_phone_apis"][entry.entry_id]
     await manager.async_start()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
@@ -221,8 +231,27 @@ async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    manager = get_manager(hass)
+    data = hass.data.get(DOMAIN, {})
+    managers = data.get("_managers") or {}
+    manager = managers.pop(entry.entry_id, None)
+    if manager is None and not managers:
+        # Entry mai tracciata (setup incompleto): fallback storico.
+        manager = get_manager(hass)
+    phone_apis = data.get("_phone_apis") or {}
+    phone_apis.pop(entry.entry_id, None)
+    if phone_apis:
+        # Restano altre entry: phone_api punta all'ultima rimasta.
+        data["phone_api"] = next(reversed(phone_apis.values()))
+    else:
+        data.pop("phone_api", None)
+        data.pop("_phone_apis", None)
     if manager is not None:
         await manager.async_stop()
-        hass.data.get(DOMAIN, {}).pop("manager", None)
+        if data.get("manager") is manager:
+            if managers:
+                data["manager"] = next(reversed(managers.values()))
+            else:
+                data.pop("manager", None)
+    if not managers:
+        data.pop("_managers", None)
     return unload_ok

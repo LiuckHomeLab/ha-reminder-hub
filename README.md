@@ -95,6 +95,17 @@ tramite `import_key` o `source_automation`+nome+orario; `update_existing`
 aggiorna invece di saltare. Le vecchie automazioni non vengono toccate:
 disattivale solo dopo aver verificato i promemoria importati.
 
+## Widget telefono (Habix Home)
+
+Per il widget Habix Home l'integrazione espone in processo
+`hass.data["reminder_hub"]["phone_api"]` (nessun servizio o comando
+websocket nuovo): `async_summary(user_id)` con promemoria da gestire e
+prossime di oggi **solo del destinatario effettivo**, e
+`async_done(user_id, reminder_id)` /
+`async_snooze(user_id, reminder_id, minutes=60)` idempotenti, che
+ritornano il summary aggiornato. Permessi lato server come pannello e
+notifiche: proprietario, admin e visibilità Tutti non danno bypass.
+
 ## Limiti
 
 - Le azioni Fatto/Rimanda nelle notifiche richiedono l'app Home Assistant
