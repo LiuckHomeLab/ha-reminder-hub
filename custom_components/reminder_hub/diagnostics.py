@@ -17,4 +17,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ConfigE
         "options": dict(entry.options or {}),
         "reminders_count": summary.get("reminders_count", 0),
         "due_count": summary.get("due_count", 0),
+        "maintenance_count": summary.get("maintenance_count", 0),
+        "maintenance_due_count": summary.get("maintenance_due_count", 0),
+        "maintenance_check_count": summary.get("maintenance_check_count", 0),
     }

@@ -163,6 +163,57 @@ async def _recipient_visibility(hass, connection, msg):
     connection.send_result(msg["id"], result)
 
 
+async def _maintenance_save(hass, connection, msg):
+    manager = await _guard(hass, connection, msg)
+    if not manager:
+        return
+    user_id, is_admin = _user(connection)
+    payload = {k: v for k, v in msg.items() if k not in ("id", "type")}
+    try:
+        record = await manager.async_maintenance_save(payload, user_id, is_admin)
+    except ReminderError as err:
+        connection.send_error(msg["id"], "invalid_maintenance", str(err))
+        return
+    connection.send_result(msg["id"], {"maintenance": record})
+
+
+def _maintenance_handler(method: str):
+    async def _handler(hass, connection, msg):
+        manager = await _guard(hass, connection, msg)
+        if not manager:
+            return
+        user_id, is_admin = _user(connection)
+        try:
+            if method == "delete":
+                result = await manager.async_maintenance_delete(
+                    msg["maintenance_id"], user_id, is_admin
+                )
+                connection.send_result(msg["id"], {"deleted": result})
+                return
+            if method == "done":
+                result = await manager.async_maintenance_done(
+                    msg["maintenance_id"], user_id, is_admin
+                )
+            elif method == "snooze":
+                result = await manager.async_maintenance_snooze(
+                    msg["maintenance_id"], msg.get("choice"), user_id, is_admin
+                )
+            elif method == "pause":
+                result = await manager.async_maintenance_pause(
+                    msg["maintenance_id"], user_id, is_admin
+                )
+            else:
+                result = await manager.async_maintenance_resume(
+                    msg["maintenance_id"], user_id, is_admin
+                )
+        except ReminderError as err:
+            connection.send_error(msg["id"], "not_allowed", str(err))
+            return
+        connection.send_result(msg["id"], {"maintenance": result})
+
+    return _handler
+
+
 async def _test(hass, connection, msg):
     manager = await _guard(hass, connection, msg)
     if not manager:
@@ -228,6 +279,36 @@ _COMMANDS = (
     }, _reminder_handler("pause")),
     ("resume", {vol.Required("reminder_id"): str}, _reminder_handler("resume")),
     ("test", {vol.Required("reminder_id"): str}, _test),
+    ("maintenance_save", {
+        vol.Required("name"): str,
+        vol.Optional("maintenance_id"): vol.Any(str, None),
+        vol.Optional("category"): str,
+        vol.Optional("icon"): vol.Any(str, None),
+        vol.Optional("notes"): vol.Any(str, None),
+        vol.Optional("enabled"): bool,
+        vol.Optional("interval_days"): vol.Any(int, None),
+        vol.Optional("last_done_date"): vol.Any(str, None),
+        vol.Optional("next_due_date"): vol.Any(str, None),
+        vol.Optional("lead_days"): vol.Any(int, None),
+        vol.Optional("notify_time"): str,
+        vol.Optional("sensor_entity_id"): vol.Any(str, None),
+        vol.Optional("sensor_operator"): str,
+        vol.Optional("sensor_threshold"): vol.Any(int, float, None),
+        vol.Optional("recipients"): [str],
+        vol.Optional("visibility"): str,
+    }, _maintenance_save),
+    ("maintenance_delete", {vol.Required("maintenance_id"): str},
+     _maintenance_handler("delete")),
+    ("maintenance_done", {vol.Required("maintenance_id"): str},
+     _maintenance_handler("done")),
+    ("maintenance_snooze", {
+        vol.Required("maintenance_id"): str,
+        vol.Required("choice"): vol.In(["1d", "7d", "30d"]),
+    }, _maintenance_handler("snooze")),
+    ("maintenance_pause", {vol.Required("maintenance_id"): str},
+     _maintenance_handler("pause")),
+    ("maintenance_resume", {vol.Required("maintenance_id"): str},
+     _maintenance_handler("resume")),
     ("recipient_users", {
         vol.Required("service"): str,
         vol.Optional("user_ids"): [str],

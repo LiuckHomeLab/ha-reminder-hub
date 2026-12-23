@@ -16,9 +16,9 @@ altri, e solo il destinatario effettivo può premere **Fatto**, **Rimanda**,
 
 ## Funzioni
 
-- **Pannello in barra laterale**: schede **Oggi / Prossimi / Fatti** personali
-  e **Gestione ⚙️** separata (Promemoria e Destinatari), con editor completo
-  in modale e pulsante hamburger su mobile.
+- **Pannello in barra laterale**: schede **Oggi / Prossimi / Fatti** personali,
+  **🔧 Manutenzioni** e **Gestione ⚙️** separata (Promemoria e Destinatari),
+  con editor completo in modale e pulsante hamburger su mobile.
 - **Più orari nello stesso promemoria** (fino a 8): ogni orario è
   un'occorrenza separata con conferma propria (es. vitamina mattina e sera).
   Opzione facoltativa **«Se confermo un orario, salta gli altri di oggi»**,
@@ -52,6 +52,31 @@ altri, e solo il destinatario effettivo può premere **Fatto**, **Rimanda**,
 - **Entità riepilogo** `sensor.reminder_hub_prossimo` e
   `binary_sensor.reminder_hub_da_fare`: soli conteggi condivisi, nessun
   titolo personale.
+
+## Manutenzioni
+
+Nella scheda **🔧 Manutenzioni** gestisci le attività ricorrenti di casa
+(batterie, filtri, sale, brillantante, scadenze), senza automazioni sparse:
+
+- Ogni attività ha nome, categoria e icona preset, **intervallo in giorni**
+  e/o **data di scadenza**, ultima esecuzione, **preavviso** in giorni,
+  orario notifica, note, destinatari e visibilità Privato/Tutti con le
+  stesse regole dei promemoria. Nessuna attività e nessun destinatario di
+  default: configuri tutto tu.
+- **Sensore soglia opzionale**: scegli un sensore cercandolo per nome e
+  imposta l'allarme sotto/sopra una soglia (es. livello sale o batteria
+  bassi). In elenco vedi valore attuale e unità.
+- **Stati**: ✓ Ok, In arrivo (entro il preavviso), ⚠️ Scaduta,
+  ❓ Da controllare (sensore non leggibile), più pausa e disattivata.
+- **Notifica solo quando dovuto**: all'ingresso nel preavviso, alla
+  scadenza o al superamento della soglia, una volta per ciclo, con
+  pulsanti **Fatto** e **Rimanda 1 settimana**.
+- **Fatto** aggiorna ultima esecuzione e prossima scadenza (oggi +
+  intervallo); a data fissa senza intervallo completa l'attività; con
+  sensore, la soglia si riarma quando il valore torna normale.
+  **Rimanda** 1 giorno / 1 settimana / 1 mese e **Pausa/Riprendi** sono
+  solo del destinatario effettivo, come per i promemoria. Ogni attività
+  conserva uno storico minimo (fatto, rimandato, pausa, notifiche, con chi).
 
 ## Card per le plance
 
@@ -89,7 +114,10 @@ vecchie automazioni.
 `reminder_hub.done`, `reminder_hub.skip`, `reminder_hub.snooze`
 (`choice`: `10m`/`1h`/`tomorrow`), `reminder_hub.skip_next`,
 `reminder_hub.pause`, `reminder_hub.resume` — solo per il destinatario
-effettivo. `reminder_hub.import_reminders` (solo amministratori) crea o
+effettivo. Per le manutenzioni: `reminder_hub.maintenance_done`,
+`reminder_hub.maintenance_snooze` (`choice`: `1d`/`7d`/`30d`),
+`reminder_hub.maintenance_pause`, `reminder_hub.maintenance_resume`,
+stessi permessi. `reminder_hub.import_reminders` (solo amministratori) crea o
 importa promemoria in blocco con risposta, validazione atomica e deduplica
 tramite `import_key` o `source_automation`+nome+orario; `update_existing`
 aggiorna invece di saltare. Le vecchie automazioni non vengono toccate:

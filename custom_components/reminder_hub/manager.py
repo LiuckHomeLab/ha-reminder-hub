@@ -33,12 +33,32 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     ACTION_DONE_PREFIX,
+    ACTION_MAINT_DONE_PREFIX,
+    ACTION_MAINT_SNOOZE_PREFIX,
     ACTION_SNOOZE_10_PREFIX,
     ACTION_SNOOZE_60_PREFIX,
     ACTION_SNOOZE_PREFIX,
     DOMAIN,
     STORAGE_KEY,
     STORAGE_VERSION,
+)
+from .maintenance import (
+    MAX_MAINTENANCE,
+    alert_key,
+    apply_done,
+    apply_pause,
+    apply_resume,
+    apply_snooze,
+    log_history,
+    maintenance_can_act,
+    maintenance_can_delete,
+    maintenance_can_edit,
+    maintenance_can_manage_view,
+    maintenance_status,
+    migrate_maintenance_store,
+    normalize_maintenance,
+    parse_sensor_value,
+    sort_key as maintenance_sort_key,
 )
 from .reminders import (
     MAX_HISTORY,
@@ -155,6 +175,8 @@ class ReminderHubManager:
 
     # ------------------------------------------------------------ store
     async def _loaded(self) -> dict[str, Any]:
+        if self._data is not None and "maintenance" not in self._data:
+            self._data["maintenance"] = migrate_maintenance_store(None)
         if self._data is None:
             raw = await self._store.async_load()
             data = raw if isinstance(raw, dict) else {}
@@ -166,6 +188,9 @@ class ReminderHubManager:
                 "recipient_visibility": normalize_recipient_visibility(
                     data.get("recipient_visibility")
                 ),
+                # Sezione versionata separata: store vecchi senza
+                # manutenzioni migrano vuoti, il resto non si tocca.
+                "maintenance": migrate_maintenance_store(data.get("maintenance")),
             }
         return self._data
 
@@ -305,6 +330,8 @@ class ReminderHubManager:
             service_names.update(targets)
         for reminder in data["reminders"].values():
             service_names.update(reminder.get("recipients") or [])
+        for item in (data.get("maintenance") or {}).get("items", {}).values():
+            service_names.update(item.get("recipients") or [])
         catalog: list[dict[str, Any]] = []
         for service in sorted(service_names):
             kind = recipient_kind(service)
@@ -473,11 +500,13 @@ class ReminderHubManager:
                 enriched["by_name"] = people[by]["name"] if by in people else None
                 history.append(enriched)
             history = history[-100:]
+            maintenance = self._maintenance_view(data, user_id, is_admin, catalog_by_id, people, now)
             public_catalog = [
                 {k: v for k, v in item.items() if k != "device_id"}
                 for item in catalog
             ]
             return {
+                "maintenance": maintenance,
                 "reminders": sorted(reminders, key=lambda r: (reminder_times(r)[0], r.get("title") or "")),
                 "occurrences": occurrences,
                 "history": list(reversed(history)),
@@ -499,7 +528,209 @@ class ReminderHubManager:
         count = sum(1 for o in data["occurrences"]
                     if o.get("status") in ("pending", "snoozed")
                     and o.get("reminder_id") in ids)
+        # Manutenzioni scadute (data o soglia) del destinatario, non
+        # rimandate: stesso badge "da gestire".
+        count += sum(
+            1 for item in data.get("maintenance") or []
+            if item.get("is_recipient") and item.get("status") == "due"
+            and not item.get("snoozed")
+        )
         return {"count": count}
+
+    # ------------------------------------------------------------ manutenzioni
+    def _sensor_reading(self, item: dict) -> dict[str, Any]:
+        """Valore/nome/unità del sensore soglia, se configurato."""
+        entity_id = item.get("sensor_entity_id")
+        if not entity_id:
+            return {"value": None, "name": None, "unit": None, "state": None}
+        state = None
+        getter = getattr(self.hass.states, "get", None)
+        if getter is not None:
+            try:
+                state = getter(entity_id)
+            except Exception:  # noqa: BLE001 - lettura best effort
+                state = None
+        if state is None:
+            return {"value": None, "name": None, "unit": None, "state": None}
+        attrs = getattr(state, "attributes", None) or {}
+        raw = getattr(state, "state", None)
+        return {
+            "value": parse_sensor_value(raw),
+            "name": str(attrs.get("friendly_name") or "").strip() or None,
+            "unit": str(attrs.get("unit_of_measurement") or "").strip() or None,
+            "state": str(raw) if raw is not None else None,
+        }
+
+    def _maintenance_view(self, data, user_id, is_admin, catalog_by_id, people, now):
+        """Manutenzioni visibili: Gestione (privato/tutti) o destinatario."""
+        items = (data.get("maintenance") or {}).get("items", {})
+        out = []
+        for item in items.values():
+            manage = maintenance_can_manage_view(item, user_id)
+            recipient = maintenance_can_act(item, user_id, catalog_by_id)
+            if not manage and not recipient:
+                continue
+            reading = self._sensor_reading(item)
+            status = maintenance_status(item, now.date(), reading["value"])
+            entry = dict(item)
+            entry.update(status)
+            entry["sensor_value"] = reading["value"]
+            entry["sensor_name"] = reading["name"]
+            entry["sensor_unit"] = reading["unit"]
+            entry["can_manage"] = manage
+            entry["is_recipient"] = recipient
+            entry["can_act"] = recipient
+            entry["can_edit"] = manage and maintenance_can_edit(item, user_id, is_admin)
+            entry["can_delete"] = manage and maintenance_can_delete(item, user_id, is_admin)
+            entry["recipient_user_ids"] = effective_recipient_user_ids(item, catalog_by_id)
+            entry["recipient_people"] = [
+                {"id": u, "name": people[u]["name"]}
+                for u in entry["recipient_user_ids"] if u in people
+            ]
+            entry["paused_by_name"] = (
+                people[item["paused_by"]]["name"]
+                if item.get("paused_by") in people else None
+            )
+            entry["last_done_by_name"] = (
+                people[item["last_done_by"]]["name"]
+                if item.get("last_done_by") in people else None
+            )
+            entry["history"] = [
+                {**h, "by_name": people[h["by"]]["name"] if h.get("by") in people else None}
+                for h in reversed(item.get("history") or [])
+            ]
+            out.append((maintenance_sort_key(item, status), entry))
+        out.sort(key=lambda pair: pair[0])
+        return [entry for _key, entry in out]
+
+    async def async_maintenance_save(self, payload: dict, user_id, is_admin) -> dict:
+        async with self._lock:
+            data = await self._loaded()
+            items = data["maintenance"]["items"]
+            item_id = payload.get("maintenance_id")
+            existing = items.get(item_id) if item_id else None
+            if item_id and existing is None:
+                raise ReminderError("manutenzione non trovata")
+            if existing and not maintenance_can_edit(existing, user_id, is_admin):
+                raise ReminderError("non autorizzato a modificare questa manutenzione")
+            if not existing and len(items) >= MAX_MAINTENANCE:
+                raise ReminderError(f"massimo {MAX_MAINTENANCE} manutenzioni")
+            if existing and payload.get("visibility") not in (None, existing.get("visibility")):
+                if existing.get("owner_id") != user_id:
+                    raise ReminderError("solo il proprietario cambia la visibilità")
+            record = normalize_maintenance(
+                payload, user_id=user_id, existing=existing,
+                now_iso=_now_iso(), today=dt_util.now().date(),
+            )
+            # Modifica che cambia scadenza/sensore: l'allarme del nuovo
+            # ciclo deve poter partire; il resto dello stato resta.
+            if existing and (
+                record["next_due_date"] != existing.get("next_due_date")
+                or record["sensor_entity_id"] != existing.get("sensor_entity_id")
+                or record["sensor_threshold"] != existing.get("sensor_threshold")
+                or record["sensor_operator"] != existing.get("sensor_operator")
+            ):
+                record["notified_keys"] = []
+                record["sensor_armed"] = True
+                record["next_retry_at"] = None
+            log_history(
+                record, "updated" if existing else "created", _now_iso(), user_id
+            )
+            items[record["maintenance_id"]] = record
+            await self._save()
+        self._notify_listeners()
+        return record
+
+    async def async_maintenance_delete(self, item_id: str, user_id, is_admin) -> bool:
+        async with self._lock:
+            data = await self._loaded()
+            items = data["maintenance"]["items"]
+            item = items.get(item_id)
+            if item is None:
+                return False
+            if not maintenance_can_delete(item, user_id, is_admin):
+                raise ReminderError("non autorizzato a eliminare questa manutenzione")
+            del items[item_id]
+            await self._save()
+        self._notify_listeners()
+        return True
+
+    async def _maintenance_recipient_item(self, data, item_id, user_id, action):
+        item = data["maintenance"]["items"].get(item_id)
+        if item is None:
+            raise ReminderError("manutenzione non trovata")
+        _, catalog_by_id, _ = await self._recipient_catalog(data)
+        if not maintenance_can_act(item, user_id, catalog_by_id):
+            raise ReminderError(
+                f"solo il destinatario può {action} questa manutenzione"
+            )
+        return item
+
+    async def async_maintenance_done(self, item_id: str, user_id, is_admin) -> dict:
+        """Fatto: ultima esecuzione oggi, prossima da intervallo."""
+        async with self._lock:
+            data = await self._loaded()
+            item = await self._maintenance_recipient_item(
+                data, item_id, user_id, "segnare fatta"
+            )
+            now = dt_util.now()
+            record = apply_done(item, now.date(), _now_iso(), user_id)
+            log_history(
+                record, "done", _now_iso(), user_id,
+                next_due_date=record["next_due_date"],
+            )
+            data["maintenance"]["items"][item_id] = record
+            await self._save()
+        self._notify_listeners()
+        return record
+
+    async def async_maintenance_snooze(
+        self, item_id: str, choice: str, user_id, is_admin
+    ) -> dict:
+        async with self._lock:
+            data = await self._loaded()
+            item = await self._maintenance_recipient_item(
+                data, item_id, user_id, "rimandare"
+            )
+            record = apply_snooze(item, str(choice or ""), dt_util.now().date(), user_id)
+            log_history(
+                record, "snoozed", _now_iso(), user_id,
+                snooze_until=record["snooze_until"], choice=choice,
+            )
+            data["maintenance"]["items"][item_id] = record
+            await self._save()
+        self._notify_listeners()
+        return record
+
+    async def async_maintenance_pause(self, item_id: str, user_id, is_admin) -> dict:
+        async with self._lock:
+            data = await self._loaded()
+            item = await self._maintenance_recipient_item(
+                data, item_id, user_id, "mettere in pausa"
+            )
+            if item.get("paused"):
+                return dict(item)
+            record = apply_pause(item, _now_iso(), user_id)
+            log_history(record, "paused", _now_iso(), user_id)
+            data["maintenance"]["items"][item_id] = record
+            await self._save()
+        self._notify_listeners()
+        return record
+
+    async def async_maintenance_resume(self, item_id: str, user_id, is_admin) -> dict:
+        async with self._lock:
+            data = await self._loaded()
+            item = await self._maintenance_recipient_item(
+                data, item_id, user_id, "riprendere"
+            )
+            if not item.get("paused"):
+                raise ReminderError("manutenzione non in pausa")
+            record = apply_resume(item)
+            log_history(record, "resumed", _now_iso(), user_id)
+            data["maintenance"]["items"][item_id] = record
+            await self._save()
+        self._notify_listeners()
+        return record
 
     async def async_set_recipient_users(
         self, service: str, user_ids: Any, user_id: str | None, is_admin: bool
@@ -1222,12 +1453,130 @@ class ReminderHubManager:
                 if v.get("status") in OPEN_STATUSES
                 or (dt_util.parse_datetime(v.get("scheduled_at") or "") or now) > cutoff
             }
+            # Manutenzioni: allarme solo quando dovuto (preavviso,
+            # scadenza) o soglia superata, una volta per ciclo.
+            maint_to_send: list[tuple[dict, str, dict, dict]] = []
+            for item in list(data["maintenance"]["items"].values()):
+                if not item.get("enabled", True) or item.get("paused"):
+                    continue
+                reading = self._sensor_reading(item)
+                status = maintenance_status(item, now.date(), reading["value"])
+                # Riarmo soglia: valore tornato normale dopo Fatto.
+                if (
+                    item.get("sensor_entity_id")
+                    and not item.get("sensor_armed", True)
+                    and status["sensor_breached"] is False
+                ):
+                    item["sensor_armed"] = True
+                    changed = True
+                key = alert_key(item, status, now.date())
+                if not key or key in (item.get("notified_keys") or []):
+                    continue
+                # Allarmi per data: non prima dell'orario scelto.
+                if key.startswith(("lead:", "due:")):
+                    hour, minute = str(item.get("notify_time") or "09:00").split(":")
+                    if (now.hour, now.minute) < (int(hour), int(minute)):
+                        continue
+                retry_at = dt_util.parse_datetime(item.get("next_retry_at") or "")
+                if retry_at and retry_at > now:
+                    continue
+                maint_to_send.append((dict(item), key, status, reading))
             if changed:
                 await self._save()
         for reminder, occ in to_send.values():
             await self._send(reminder, occ)
-        if to_send or changed:
+        for item, key, status, reading in maint_to_send:
+            delivered = await self._send_maintenance(item, key, status, reading)
+            async with self._lock:
+                data = await self._loaded()
+                stored = data["maintenance"]["items"].get(item["maintenance_id"])
+                if stored is None:
+                    continue
+                if delivered:
+                    keys = list(stored.get("notified_keys") or [])
+                    if key not in keys:
+                        keys.append(key)
+                    stored["notified_keys"] = keys[-20:]
+                    stored["next_retry_at"] = None
+                    log_history(stored, "notified", _now_iso(), None, alert=key)
+                else:
+                    # Consegna incompleta: riprova tra 15 minuti, senza
+                    # segnare l'allarme come inviato.
+                    stored["next_retry_at"] = (
+                        dt_util.now() + timedelta(minutes=15)
+                    ).isoformat()
+                await self._save()
+        if to_send or maint_to_send or changed:
             self._notify_listeners()
+
+    async def _send_maintenance(self, item, key, status, reading) -> bool:
+        """Notifica manutenzione con Fatto / Rimanda 1 settimana."""
+        recipients = list(item.get("recipients") or [])
+        if not recipients:
+            _LOGGER.debug(
+                "Reminder Hub: manutenzione %s senza destinatari", item.get("name")
+            )
+            return True
+        title = f"{item.get('icon', '🔧')} {item.get('name', 'Manutenzione')}"
+        unit = reading.get("unit") or ""
+        if key.startswith("sensor:"):
+            direction = "sopra" if item.get("sensor_operator") == "above" else "sotto"
+            sensor_name = reading.get("name") or item.get("sensor_entity_id")
+            value = reading.get("value")
+            value_text = f"{value:g}{unit}" if value is not None else "?"
+            message = (
+                f"{sensor_name}: {value_text}, {direction} la soglia "
+                f"{float(item.get('sensor_threshold')):g}{unit}"
+            )
+        elif key.startswith("lead:"):
+            days = status.get("days_left")
+            message = (
+                f"Scade tra {days} {'giorno' if days == 1 else 'giorni'} "
+                f"({item.get('next_due_date')})"
+            )
+        else:
+            days = status.get("days_left") or 0
+            message = (
+                "Scade oggi" if days == 0
+                else f"Scaduta da {-days} {'giorno' if days == -1 else 'giorni'} "
+                     f"({item.get('next_due_date')})"
+            )
+        if item.get("notes"):
+            message = f"{message}. {item['notes']}"
+        actions = [
+            {"action": f"{ACTION_MAINT_DONE_PREFIX}{item['maintenance_id']}",
+             "title": "Fatto"},
+            {"action": f"{ACTION_MAINT_SNOOZE_PREFIX}{item['maintenance_id']}",
+             "title": "Rimanda 1 settimana"},
+        ]
+        delivered_all = True
+        for service in recipients:
+            if not self.hass.services.has_service("notify", service):
+                _LOGGER.warning(
+                    "Reminder Hub: notify.%s non ancora disponibile, "
+                    "manutenzione in retry", service,
+                )
+                delivered_all = False
+                continue
+            try:
+                await asyncio.wait_for(
+                    self.hass.services.async_call(
+                        "notify", service,
+                        {"title": title, "message": message, "data": {
+                            "tag": f"reminder_hub_maint_{item['maintenance_id']}",
+                            "clickAction": "/reminder-hub",
+                            "actions": actions,
+                        }},
+                        blocking=True,
+                    ),
+                    timeout=30,
+                )
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception(
+                    "Reminder Hub: invio manutenzione a notify.%s fallito", service
+                )
+                delivered_all = False
+        return delivered_all
 
     async def _send(self, reminder: dict, occ: dict, test: bool = False) -> int:
         occ_id = str(occ.get("occurrence_id") or "")
@@ -1378,6 +1727,7 @@ class ReminderHubManager:
         if not action.startswith((
             ACTION_DONE_PREFIX, ACTION_SNOOZE_10_PREFIX,
             ACTION_SNOOZE_60_PREFIX, ACTION_SNOOZE_PREFIX,
+            ACTION_MAINT_DONE_PREFIX, ACTION_MAINT_SNOOZE_PREFIX,
         )):
             return
         user_id = event.context.user_id if event.context else None
@@ -1409,6 +1759,14 @@ class ReminderHubManager:
                     action[len(ACTION_SNOOZE_60_PREFIX):], None, user_id, False,
                     choice="1h",
                 )
+            elif action.startswith(ACTION_MAINT_DONE_PREFIX):
+                await self.async_maintenance_done(
+                    action[len(ACTION_MAINT_DONE_PREFIX):], user_id, False
+                )
+            elif action.startswith(ACTION_MAINT_SNOOZE_PREFIX):
+                await self.async_maintenance_snooze(
+                    action[len(ACTION_MAINT_SNOOZE_PREFIX):], "7d", user_id, False
+                )
             else:  # azione legacy da notifica precedente all'aggiornamento
                 await self.async_snooze(
                     action[len(ACTION_SNOOZE_PREFIX):], None, user_id, False,
@@ -1438,10 +1796,25 @@ class ReminderHubManager:
                 )) is not None
                 and not is_paused(reminder, now.date())
             ]
+            maint_statuses = [
+                maintenance_status(
+                    item, now.date(), self._sensor_reading(item)["value"]
+                )
+                for item in data["maintenance"]["items"].values()
+            ]
             return {
                 "due_count": due_count,
                 "next_at": min(upcoming).isoformat() if upcoming else None,
                 "reminders_count": len(data["reminders"]),
+                # Solo conteggi condivisi, nessun nome attività.
+                "maintenance_due_count": sum(
+                    1 for s in maint_statuses
+                    if s["status"] == "due" and not s["snoozed"]
+                ),
+                "maintenance_check_count": sum(
+                    1 for s in maint_statuses if s["status"] == "check"
+                ),
+                "maintenance_count": len(data["maintenance"]["items"]),
             }
 
 def get_manager(hass: HomeAssistant) -> ReminderHubManager | None:

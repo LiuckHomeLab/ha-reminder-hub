@@ -126,7 +126,7 @@ def test_personal_views_management_and_recipient_visibility():
     manager = (PKG / "manager.py").read_text()
     websocket = (PKG / "websocket.py").read_text()
     assert 'data-act="manage"' in panel and "⚙️" in panel
-    assert '["today","Oggi"],["upcoming","Prossimi"],["done","Fatti"]' in panel
+    assert '[["today","Oggi"],["upcoming","Prossimi"],["done","Fatti"],["maintenance","🔧 Manutenzioni"]]' in panel
     assert '["all","Tutti"]' not in panel
     assert "is_recipient" in panel and "can_manage" in panel
     assert "Gestione" in panel and "Destinatari" in panel
@@ -217,3 +217,32 @@ def test_compact_panel_and_notifications_card():
     assert "+ Nuovo promemoria" in panel
     assert ".ic{width:38px;height:38px" in card
     assert "flex:1}" not in card.split("ReminderHubNotificationsCard")[1]
+
+
+def test_maintenance_section_wiring():
+    panel = (PKG / "frontend" / "reminder-hub-panel.js").read_text()
+    manager = (PKG / "manager.py").read_text()
+    websocket = (PKG / "websocket.py").read_text()
+    services = (PKG / "services.yaml").read_text()
+    assert (PKG / "maintenance.py").exists()
+    assert "+ Nuova manutenzione" in panel
+    assert "Scaduta" in panel and "In arrivo" in panel
+    assert "Da controllare" in panel and "✓ Ok" in panel
+    assert "Sensore con soglia" in panel and "Cerca sensore" in panel
+    assert "Preavviso (giorni)" in panel and "Ultima esecuzione" in panel
+    assert "Prossima scadenza" in panel and "Storico" in panel
+    # Form intatto su errore: bozza sincronizzata prima di ogni render.
+    assert "_syncMaintDraft" in panel and "_collectMaintenance" in panel
+    for command in ('"maintenance_save"', '"maintenance_delete"',
+                    '"maintenance_done"', '"maintenance_snooze"',
+                    '"maintenance_pause"', '"maintenance_resume"'):
+        assert command in websocket, command
+    # Tutti i comandi passano dal wrapper async_response esistente.
+    assert "websocket_api.async_response(handler)" in websocket
+    for method in ("async_maintenance_save", "async_maintenance_done",
+                   "async_maintenance_snooze", "async_maintenance_pause",
+                   "async_maintenance_resume", "migrate_maintenance_store"):
+        assert method in manager, method
+    for service in ("maintenance_done:", "maintenance_snooze:",
+                    "maintenance_pause:", "maintenance_resume:"):
+        assert service in services, service

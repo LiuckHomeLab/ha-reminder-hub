@@ -64,4 +64,6 @@ class ReminderHubDueSensor(BinarySensorEntity):
     def extra_state_attributes(self):
         return {
             "due_count": self._summary.get("due_count", 0),
+            "maintenance_due_count": self._summary.get("maintenance_due_count", 0),
+            "maintenance_check_count": self._summary.get("maintenance_check_count", 0),
         }

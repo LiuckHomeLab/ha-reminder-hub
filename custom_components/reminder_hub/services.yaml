@@ -89,3 +89,51 @@ import_reminders:
       description: Se attivo, aggiorna i promemoria con la stessa chiave di importazione invece di saltarli.
       selector:
         boolean:
+maintenance_done:
+  name: Manutenzione fatta
+  description: Segna fatta un'attività di manutenzione; aggiorna ultima esecuzione e prossima scadenza (solo destinatario effettivo).
+  fields:
+    maintenance_id:
+      name: ID manutenzione
+      required: true
+      selector:
+        text:
+maintenance_snooze:
+  name: Rimanda manutenzione
+  description: Rimanda l'allarme di un'attività di manutenzione (solo destinatario effettivo).
+  fields:
+    maintenance_id:
+      name: ID manutenzione
+      required: true
+      selector:
+        text:
+    choice:
+      name: Rimanda di
+      required: true
+      selector:
+        select:
+          options:
+            - label: 1 giorno
+              value: 1d
+            - label: 1 settimana
+              value: 7d
+            - label: 1 mese
+              value: 30d
+maintenance_pause:
+  name: Metti in pausa manutenzione
+  description: Sospende gli allarmi di un'attività di manutenzione (solo destinatario effettivo).
+  fields:
+    maintenance_id:
+      name: ID manutenzione
+      required: true
+      selector:
+        text:
+maintenance_resume:
+  name: Riprendi manutenzione
+  description: Riattiva gli allarmi di un'attività di manutenzione in pausa (solo destinatario effettivo).
+  fields:
+    maintenance_id:
+      name: ID manutenzione
+      required: true
+      selector:
+        text:

@@ -42,7 +42,7 @@ const window = { matchMedia: () => ({ matches: true }) };
 """
 
 SCENARIO = r"""
-const Panel = registry["reminder-hub-panel-0-1-23"];
+const Panel = registry["reminder-hub-panel-0-1-24"];
 const panel = new Panel();
 const people = [{id:"luca",name:"Luca"},{id:"giulia",name:"Giulia"}];
 const base = {
@@ -102,6 +102,53 @@ panel._edit={...due, message:"", auto_delete:"none", month_day:1,
   insist_enabled:false, insist_every_minutes:30, insist_max:3};
 out.editor=render();
 out.previewActions=panel.shadowRoot.querySelector("#pv-actions").innerHTML;
+
+panel._data.maintenance=[
+  {maintenance_id:"m1",name:"SaleAddolcitore",category:"acqua",icon:"💧",
+   notes:"Sacco in cantina",enabled:true,interval_days:90,
+   last_done_date:"2026-09-24",next_due_date:"2026-12-23",lead_days:7,
+   notify_time:"09:00",sensor_entity_id:"sensor.sale",sensor_operator:"below",
+   sensor_threshold:20,sensor_value:10,sensor_name:"Livello sale",
+   sensor_unit:"%",sensor_warning:false,status:"due",reason:"date",
+   days_left:0,snoozed:false,completed:false,visibility:"all",
+   recipients:["famiglia"],recipient_people:people,can_manage:true,
+   can_act:true,can_edit:true,can_delete:true,is_recipient:true,
+   paused_by_name:null,last_done_by_name:"Giulia",
+   history:[{event:"done",at:"2026-09-24T10:00:00",by_name:"Giulia",
+     next_due_date:"2026-12-23"}]},
+  {maintenance_id:"m2",name:"FiltroCappa",category:"filtri",icon:"🌬️",
+   notes:"",enabled:true,interval_days:180,last_done_date:"2026-07-01",
+   next_due_date:"2026-12-28",lead_days:7,notify_time:"09:00",
+   sensor_entity_id:null,status:"upcoming",reason:"date",days_left:5,
+   snoozed:false,completed:false,visibility:"private",
+   recipients:["famiglia"],recipient_people:people,can_manage:true,
+   can_act:true,can_edit:true,can_delete:true,is_recipient:true,
+   history:[]},
+  {maintenance_id:"m3",name:"BatteriaSensore",category:"batterie",icon:"🔋",
+   notes:"",enabled:true,interval_days:null,last_done_date:null,
+   next_due_date:null,lead_days:0,notify_time:"09:00",
+   sensor_entity_id:"sensor.batt",sensor_operator:"below",
+   sensor_threshold:20,sensor_value:null,sensor_name:null,sensor_unit:null,
+   sensor_warning:true,status:"check",reason:"sensor",days_left:null,
+   snoozed:false,completed:false,visibility:"all",
+   recipients:["famiglia"],recipient_people:people,can_manage:true,
+   can_act:true,can_edit:true,can_delete:true,is_recipient:true,
+   history:[]},
+];
+panel._edit=null; panel._view="monitor"; panel._tab="maintenance";
+out.maintenance=render();
+panel._sheet={kind:"maint-snooze",maintenance_id:"m1"};
+out.maintSnoozeSheet=render();
+panel._sheet=null;
+panel._maintEdit={...panel._data.maintenance[0],recipients:["famiglia"]};
+out.maintEditor=render();
+panel._maintEdit={name:"NomeDigitato",category:"acqua",icon:"🧂",notes:"nota digitata",
+  enabled:true,interval_days:"45",last_done_date:"2026-12-01",next_due_date:"",
+  lead_days:3,notify_time:"08:30",sensor_entity_id:"",sensor_operator:"below",
+  sensor_threshold:"",recipients:["famiglia"],visibility:"private"};
+panel._error="scegli un intervallo, una scadenza o un sensore con soglia";
+out.maintEditorError=render();
+panel._maintEdit=null; panel._error="";
 console.log(JSON.stringify(out));
 """
 
@@ -166,3 +213,33 @@ def test_panel_render_states():
     assert "10 minuti / 1 ora / domani, da notifica e pannello" in editor
     assert "Rimanda 10 min" in out["previewActions"]
     assert "Rimanda 1 ora" in out["previewActions"]
+
+    maintenance = out["maintenance"]
+    assert "🔧 Manutenzioni" in maintenance
+    assert "+ Nuova manutenzione" in maintenance
+    assert "SaleAddolcitore" in maintenance and "⚠️ Scaduta" in maintenance
+    assert "Livello sale" in maintenance and "10%" in maintenance
+    assert "FiltroCappa" in maintenance and "In arrivo · 5 giorni" in maintenance
+    assert "BatteriaSensore" in maintenance and "❓ Da controllare" in maintenance
+    assert 'data-act="maint-done"' in maintenance
+    assert 'data-act="maint-snooze-open"' in maintenance
+    assert 'data-act="maint-pause"' in maintenance
+    assert "Storico" in maintenance and "da Giulia" in maintenance
+    assert "1 settimana" in out["maintSnoozeSheet"]
+    maint_editor = out["maintEditor"]
+    assert "Modifica manutenzione" in maint_editor
+    assert "Categoria" in maint_editor and "Acqua e sale" in maint_editor
+    assert "Intervallo (giorni)" in maint_editor
+    assert "Preavviso (giorni)" in maint_editor
+    assert "Ultima esecuzione" in maint_editor
+    assert "Prossima scadenza" in maint_editor
+    assert "Sensore con soglia" in maint_editor
+    assert "Destinatari notifica" in maint_editor
+
+    # Errore di validazione: form intatto, valori digitati conservati.
+    maint_error = out["maintEditorError"]
+    assert "scegli un intervallo" in maint_error
+    assert 'value="NomeDigitato"' in maint_error
+    assert 'value="45"' in maint_error
+    assert "nota digitata" in maint_error
+    assert 'value="2026-12-01"' in maint_error

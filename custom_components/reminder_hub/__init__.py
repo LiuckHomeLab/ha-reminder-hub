@@ -136,6 +136,46 @@ def _register_services(hass: HomeAssistant) -> None:
     async def _resume(call: ServiceCall) -> None:
         await _call("resume", call)
 
+    async def _maintenance_call(method: str, call: ServiceCall) -> None:
+        manager = get_manager(hass)
+        if manager is None:
+            raise HomeAssistantError("Reminder Hub non configurata")
+        user_id = call.context.user_id
+        user = await hass.auth.async_get_user(user_id) if user_id else None
+        is_admin = bool(user and user.is_admin)
+        try:
+            if method == "done":
+                await manager.async_maintenance_done(
+                    call.data["maintenance_id"], user_id, is_admin
+                )
+            elif method == "snooze":
+                await manager.async_maintenance_snooze(
+                    call.data["maintenance_id"], call.data.get("choice"),
+                    user_id, is_admin,
+                )
+            elif method == "pause":
+                await manager.async_maintenance_pause(
+                    call.data["maintenance_id"], user_id, is_admin
+                )
+            else:
+                await manager.async_maintenance_resume(
+                    call.data["maintenance_id"], user_id, is_admin
+                )
+        except ReminderError as err:
+            raise HomeAssistantError(str(err)) from err
+
+    async def _maintenance_done(call: ServiceCall) -> None:
+        await _maintenance_call("done", call)
+
+    async def _maintenance_snooze(call: ServiceCall) -> None:
+        await _maintenance_call("snooze", call)
+
+    async def _maintenance_pause(call: ServiceCall) -> None:
+        await _maintenance_call("pause", call)
+
+    async def _maintenance_resume(call: ServiceCall) -> None:
+        await _maintenance_call("resume", call)
+
     async def _import_reminders(call: ServiceCall) -> dict:
         manager = get_manager(hass)
         if manager is None:
@@ -184,6 +224,29 @@ def _register_services(hass: HomeAssistant) -> None:
     if not hass.services.has_service(DOMAIN, "resume"):
         hass.services.async_register(
             DOMAIN, "resume", _resume, schema=reminder_schema
+        )
+    maintenance_schema = vol.Schema({vol.Required("maintenance_id"): cv.string})
+    if not hass.services.has_service(DOMAIN, "maintenance_done"):
+        hass.services.async_register(
+            DOMAIN, "maintenance_done", _maintenance_done,
+            schema=maintenance_schema,
+        )
+    if not hass.services.has_service(DOMAIN, "maintenance_snooze"):
+        hass.services.async_register(
+            DOMAIN, "maintenance_snooze", _maintenance_snooze,
+            schema=maintenance_schema.extend(
+                {vol.Required("choice"): vol.In(["1d", "7d", "30d"])}
+            ),
+        )
+    if not hass.services.has_service(DOMAIN, "maintenance_pause"):
+        hass.services.async_register(
+            DOMAIN, "maintenance_pause", _maintenance_pause,
+            schema=maintenance_schema,
+        )
+    if not hass.services.has_service(DOMAIN, "maintenance_resume"):
+        hass.services.async_register(
+            DOMAIN, "maintenance_resume", _maintenance_resume,
+            schema=maintenance_schema,
         )
     if not hass.services.has_service(DOMAIN, "import_reminders"):
         hass.services.async_register(

@@ -1,10 +1,12 @@
-// Reminder Hub Panel v0.1.23
+// Reminder Hub Panel v0.1.24
 // Editor in modale, destinatari a tendina con nomi leggibili, più orari
 // nello stesso promemoria con conferma separata per occorrenza.
 // Oggi/Prossimi/Fatti solo destinatario; Gestione ⚙️ separata.
 // Rimanda 10 min/1 ora/domani, Salta prossima, Pausa per un periodo:
 // azioni del destinatario in Oggi/Prossimi, sola lettura in Gestione.
 // Telefoni: persona automatica. Gruppi: persone associate qui.
+// Manutenzioni: attività ricorrenti con scadenza/intervallo e soglia
+// sensore opzionale; Fatto aggiorna la prossima scadenza.
 const ICONS = ["🔔","💊","☀️","💧","🐱","🐶","🗑️","🧺","🛒","📅","🏠","🚗","🌱","💡","📞","✉️","🎂","🏋️","📚","🧹"];
 const DAYS = ["L","M","M","G","V","S","D"];
 const RECURRENCES = [
@@ -12,6 +14,14 @@ const RECURRENCES = [
   ["monthly","Ogni mese"],["month_end","Ultimi giorni del mese"],
   ["interval","Ogni N giorni"],["once","Una tantum"],
 ];
+const MAINT_CATEGORIES = [
+  ["batterie","Batterie","🔋"],["filtri","Filtri","🌬️"],["acqua","Acqua e sale","💧"],
+  ["elettrodomestici","Elettrodomestici","🧺"],["riscaldamento","Riscaldamento","🔥"],
+  ["sicurezza","Sicurezza","🛡️"],["casa","Casa","🏠"],["giardino","Giardino","🌱"],
+  ["veicolo","Veicolo","🚗"],["scadenze","Scadenze","📅"],["altro","Altro","🔧"],
+];
+const MAINT_ICONS = ["🔧","🔋","🌬️","💧","🧂","✨","🧺","🍽️","🔥","❄️","🛡️","🏠","🌱","🚗","📅","💡","🧹","🪟","🚿","⚙️"];
+const maintCategoryLabel = (key) => (MAINT_CATEGORIES.find(c=>c[0]===key)||[])[1] || "Altro";
 const esc = (v) => String(v ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
 const fmtWhen = (iso) => {
   if (!iso) return "—";
@@ -117,12 +127,20 @@ class ReminderHubPanel extends HTMLElement {
   constructor(){
     super(); this.attachShadow({mode:"open"});
     this._tab="today"; this._view="monitor"; this._manageTab="reminders";
-    this._data=null; this._edit=null; this._error="";
+    this._data=null; this._edit=null; this._maintEdit=null; this._error="";
     this._sheet=null; this._toast=null; this._toastTimer=null;
-    this._recipientsOpen=false; this._focusEditor=false;
+    this._recipientsOpen=false; this._maintRecipientsOpen=false;
+    this._sensorOpen=false; this._sensorQuery=""; this._focusEditor=false;
     this._onKeydown=(ev)=>{
       if(ev.key!=="Escape") return;
       if(this._sheet){ this._sheet=null; this._error=""; this._render(); return; }
+      if(this._maintEdit){
+        if(this._maintRecipientsOpen||this._sensorOpen){
+          this._syncMaintDraft();
+          this._maintRecipientsOpen=false; this._sensorOpen=false; this._render();
+        } else { this._maintEdit=null; this._error=""; this._render(); }
+        return;
+      }
       if(!this._edit) return;
       if(this._recipientsOpen){ this._syncDraft(); this._recipientsOpen=false; this._render(); }
       else { this._edit=null; this._error=""; this._render(); }
@@ -169,7 +187,7 @@ class ReminderHubPanel extends HTMLElement {
          visible_in_creation:doorbell?false:(item.visible_in_creation!==undefined?Boolean(item.visible_in_creation):item.kind!=="other")};
     });
     // Destinatari già salvati ma servizio temporaneamente assente: restano visibili.
-    for(const id of this._edit?.recipients||[]){
+    for(const id of [...(this._edit?.recipients||[]),...(this._maintEdit?.recipients||[])]){
       if(!options.some(o=>o.id===id)){
         const doorbell=isDoorbellCompanion(id);
         options.push({id,name:recipientFallbackName(id),service:`notify.${id}`,
@@ -185,6 +203,81 @@ class ReminderHubPanel extends HTMLElement {
       once_date:new Date().toISOString().slice(0,10),auto_delete:"none",month_day:1,last_days:3,interval_days:2,
       start_date:"",end_date:"",recipients:[],visibility:"all",require_confirmation:true,
       allow_snooze:true,confirm_skips_rest_of_day:false,insist_enabled:false,insist_every_minutes:30,insist_max:3};
+  }
+  _maintenance(id){ return (this._data?.maintenance||[]).find(m=>m.maintenance_id===id); }
+  _blankMaintenance(){
+    return {name:"",category:"altro",icon:"🔧",notes:"",enabled:true,
+      interval_days:"",last_done_date:"",next_due_date:"",lead_days:0,
+      notify_time:"09:00",sensor_entity_id:"",sensor_operator:"below",
+      sensor_threshold:"",recipients:[],visibility:"all"};
+  }
+  _maintStatusPill(m){
+    if(m.status==="disabled") return `<span class="state later">Disattivata</span>`;
+    if(m.status==="paused") return `<span class="state paused-s">⏸ In pausa${m.paused_by_name?` · da ${esc(m.paused_by_name)}`:""}</span>`;
+    if(m.snoozed) return `<span class="state later">⏰ Rimandata fino a ${fmtDay(m.snooze_until)}</span>`;
+    if(m.status==="due") return `<span class="state m-due">⚠️ Scaduta${m.reason==="sensor"?" · soglia":""}</span>`;
+    if(m.status==="check") return `<span class="state m-check">❓ Da controllare</span>`;
+    if(m.status==="upcoming") return `<span class="state due">In arrivo · ${m.days_left} ${m.days_left===1?"giorno":"giorni"}</span>`;
+    if(m.completed) return `<span class="state done">✓ Completata</span>`;
+    return `<span class="state done">✓ Ok</span>`;
+  }
+  _maintSensorLine(m){
+    if(!m.sensor_entity_id) return "";
+    const name=m.sensor_name||m.sensor_entity_id;
+    const unit=m.sensor_unit||"";
+    const value=m.sensor_value===null||m.sensor_value===undefined
+      ? "non leggibile" : `${m.sensor_value}${unit}`;
+    const dir=m.sensor_operator==="above"?"sopra":"sotto";
+    return `<br>📟 ${esc(name)}: <b>${esc(value)}</b> · allarme ${dir} ${esc(m.sensor_threshold)}${esc(unit)}${m.sensor_warning?" · ⚠️ sensore da controllare":""}`;
+  }
+  _maintHistoryHtml(m){
+    const labels={created:"Creata",updated:"Modificata",done:"✓ Fatto",
+      snoozed:"⏰ Rimandata",paused:"⏸ In pausa",resumed:"▶ Ripresa",
+      notified:"🔔 Notifica inviata"};
+    const rows=(m.history||[]).slice(0,8).map(h=>{
+      const extra=h.event==="done"&&h.next_due_date?` · prossima ${fmtDay(h.next_due_date)}`
+        : h.event==="snoozed"&&h.snooze_until?` fino a ${fmtDay(h.snooze_until)}`:"";
+      return `<div class="small">${labels[h.event]||esc(h.event)} · ${fmtWhen(h.at)}${h.by_name?` · da ${esc(h.by_name)}`:""}${extra}</div>`;
+    }).join("");
+    return rows?`<details class="maint-history"><summary>Storico</summary>${rows}</details>`:"";
+  }
+  _maintenanceListHtml(){
+    const items=this._data?.maintenance||[];
+    if(!items.length) return `<p class="muted">Nessuna manutenzione. Aggiungine una per batterie, filtri, sale, brillantante o altre scadenze di casa.</p>`;
+    return items.map(m=>{
+      const vis=m.visibility==="private"?"🔒 Privato":"🌐 Tutti";
+      const names=this._recipientNames(m);
+      const warn=!(m.recipients||[]).length
+        ? "⚠️ nessun destinatario: nessuna notifica e Fatto non disponibile"
+        : !(m.recipient_people||[]).length
+          ? "⚠️ nessuna persona associata ai destinatari" : "";
+      const schedule=[
+        m.interval_days?`ogni ${m.interval_days} giorni`:null,
+        m.next_due_date?`scadenza ${fmtDay(m.next_due_date)}`:null,
+        m.last_done_date?`ultima ${fmtDay(m.last_done_date)}${m.last_done_by_name?` da ${esc(m.last_done_by_name)}`:""}`:null,
+        m.lead_days?`preavviso ${m.lead_days} ${m.lead_days===1?"giorno":"giorni"}`:null,
+      ].filter(Boolean).join(" · ");
+      const recipientsLine=names.length
+        ? `${names.map(esc).join(", ")}${(m.recipient_people||[]).length?` — ${this._peopleInline(m.recipient_people)}`:""}`
+        : "nessuno";
+      const actButtons=m.can_act&&m.enabled?`
+        ${m.status!=="paused"?`<button class="done-btn sm" data-act="maint-done" data-id="${m.maintenance_id}">✓ Fatto</button>
+        <button class="ghost sm" data-act="maint-snooze-open" data-id="${m.maintenance_id}">Rimanda ▾</button>
+        <button class="ghost sm" data-act="maint-pause" data-id="${m.maintenance_id}">⏸ Pausa</button>`
+        :`<button class="done-btn sm" data-act="maint-resume" data-id="${m.maintenance_id}">▶ Riprendi</button>`}`:"";
+      const editButtons=(m.can_edit||m.can_delete)?`
+        ${m.can_edit?`<button class="ghost sm" data-act="maint-edit" data-id="${m.maintenance_id}">Modifica</button>`:""}
+        ${m.can_delete?`<button class="danger sm" data-act="maint-delete" data-id="${m.maintenance_id}">Elimina</button>`:""}`:"";
+      return `<div class="item${m.status==="paused"?" paused":""}"><div class="rem-head"><div class="icon">${esc(m.icon)}</div><div class="grow">
+        <div class="title" title="${esc(m.name)}">${esc(m.name)}</div>
+        <div class="small meta">${esc(maintCategoryLabel(m.category))} · ${vis}${schedule?`<br>${schedule}`:""}${this._maintSensorLine(m)}
+        <br>Destinatari: ${recipientsLine}${warn?` · ${warn}`:""}
+        ${m.notes?`<br>📝 ${esc(m.notes)}`:""}</div></div>
+        ${this._maintStatusPill(m)}</div>
+        ${(actButtons||editButtons)?`<div class="acts">${actButtons}${editButtons}</div>`:""}
+        ${this._maintHistoryHtml(m)}
+      </div>`;
+    }).join("");
   }
   _recipientNames(r){
     const options=new Map(this._recipientOptions().map(o=>[o.id,o.name]));
@@ -270,7 +363,9 @@ class ReminderHubPanel extends HTMLElement {
     const today=new Date().toDateString();
     const doneToday=(data?.occurrences||[]).filter(o=>o.status==="done"&&o.resolved_at&&new Date(o.resolved_at).toDateString()===today);
     let listHtml="";
-    if(this._view==="manage" && this._manageTab==="targets"){
+    if(this._view!=="manage" && this._tab==="maintenance"){
+      listHtml=this._maintenanceListHtml();
+    } else if(this._view==="manage" && this._manageTab==="targets"){
       const options=this._recipientOptions();
       const main=options.filter(o=>!o.advanced);
       const other=options.filter(o=>o.advanced);
@@ -412,6 +507,11 @@ class ReminderHubPanel extends HTMLElement {
       .done{background:rgba(52,211,153,.14);color:#34D399}.later{background:#232527;color:#A8ADB3}
       .paused-s{background:#232527;color:#A8ADB3}
       .skipped-s{background:#232527;color:#A8ADB3;text-decoration:line-through}
+      .m-due{background:rgba(248,113,113,.14);color:#F87171}
+      .m-check{background:rgba(167,139,250,.16);color:#C4B5FD}
+      .maint-history{margin-top:9px}.maint-history summary{cursor:pointer;color:#A8ADB3;font-size:13px;font-weight:750}
+      .cat-grid{display:flex;gap:7px;flex-wrap:wrap}
+      .sensor-search{margin-bottom:8px}
       .item.paused{opacity:.85;border-style:dashed}
       .acts{display:flex;gap:7px;flex-wrap:wrap;margin-top:9px}
       .acts button{padding:7px 13px;font-size:13.5px;flex:none}
@@ -483,8 +583,10 @@ class ReminderHubPanel extends HTMLElement {
         <h1>Reminder Hub</h1>
         <button class="gear" data-act="manage" aria-label="Apri Gestione" title="Gestione">⚙</button>
       </header>
-      <div class="newrow"><button data-act="new">+ Nuovo promemoria</button></div>
-      ${this._error&&!this._edit&&!this._sheet?`<div class="error">${esc(this._error)}</div>`:""}
+      <div class="newrow">${this._view!=="manage"&&this._tab==="maintenance"
+        ?`<button data-act="maint-new">+ Nuova manutenzione</button>`
+        :`<button data-act="new">+ Nuovo promemoria</button>`}</div>
+      ${this._error&&!this._edit&&!this._maintEdit&&!this._sheet?`<div class="error">${esc(this._error)}</div>`:""}
       ${this._toast?`<div class="toast" role="status"><span>⏰ Rimandato a <b>${esc(this._toast.label)}</b></span><button data-act="unsnooze" data-id="${this._toast.occurrence_id}">Annulla</button></div>`:""}
       ${this._view==="manage"?`<section class="card" aria-label="Gestione Reminder Hub">
         <div class="manage-head"><button class="ghost" data-act="monitor" aria-label="Torna ai promemoria">←</button>
@@ -493,20 +595,47 @@ class ReminderHubPanel extends HTMLElement {
         <div class="tabs">${[["reminders","Promemoria"],["targets","Destinatari"]].map(([k,l])=>`<button class="chip ${this._manageTab===k?"on":""}" data-act="manage-tab" data-id="${k}">${l}</button>`).join("")}</div>
         ${listHtml}
       </section>`:`<section class="card">
-        <div class="tabs">${[["today","Oggi"],["upcoming","Prossimi"],["done","Fatti"]].map(([k,l])=>`<button class="chip ${this._tab===k?"on":""}" data-act="tab" data-id="${k}">${l}</button>`).join("")}</div>
-        <div class="small">Solo promemoria destinati a te, anche se creati da altri.</div>
+        <div class="tabs">${[["today","Oggi"],["upcoming","Prossimi"],["done","Fatti"],["maintenance","🔧 Manutenzioni"]].map(([k,l])=>`<button class="chip ${this._tab===k?"on":""}" data-act="tab" data-id="${k}">${l}</button>`).join("")}</div>
+        <div class="small">${this._tab==="maintenance"
+          ?"Scadenze di casa: notifica solo quando è dovuta o il sensore supera la soglia. Fatto aggiorna la prossima scadenza."
+          :"Solo promemoria destinati a te, anche se creati da altri."}</div>
         ${listHtml}
       </section>`}
       ${this._edit?this._editorHtml():""}
+      ${this._maintEdit?this._maintEditorHtml():""}
       ${this._sheet?this._sheetHtml():""}
     </main>`;
     this.shadowRoot.querySelectorAll("[data-act]").forEach(el=>el.addEventListener("click",()=>this._action(el.dataset.act,el.dataset.id,el.dataset)));
     this._syncMenu();
     if(this._edit) this._bindEditor();
+    if(this._maintEdit) this._bindMaintEditor();
     if(this._sheet) this._bindSheet();
   }
   _sheetHtml(){
-    const sheet=this._sheet, r=this._reminder(sheet.reminder_id);
+    const sheet=this._sheet;
+    if(sheet.kind==="maint-snooze"){
+      const m=this._maintenance(sheet.maintenance_id);
+      if(!m) return "";
+      const options=[["1d","1 giorno",1],["7d","1 settimana",7],["30d","1 mese",30]];
+      const body=`<div class="small">${esc(m.icon)} ${esc(m.name)} · ${m.next_due_date?`scadenza ${fmtDay(m.next_due_date)}`:"soglia sensore"}</div>`
+        + options.map(([choice,label,days])=>{
+            const when=new Date(); when.setDate(when.getDate()+days);
+            return `<button class="sheet-opt" data-maint-snooze-choice="${choice}"><span>${label}</span><span class="when">${fmtDay(isoDateOf(when))}</span></button>`;
+          }).join("")
+        + `<div class="computed">Nessun allarme fino alla data scelta; la scadenza non cambia. Alla fine del rimando, se è ancora dovuta, arriva una nuova notifica.</div>`;
+      return `<div class="scrim" data-act="sheet-cancel"></div>
+      <section class="sheet" role="dialog" aria-modal="true" aria-label="Rimanda manutenzione">
+        <div class="handle"></div>
+        <div class="sheet-head"><h2>Rimanda ${esc(m.icon)} ${esc(m.name)}</h2>
+          <button class="x" data-act="sheet-cancel" aria-label="Chiudi">✕</button></div>
+        <div class="sheet-body">
+        ${this._error?`<div class="error">${esc(this._error)}</div>`:""}
+        ${body}
+        </div>
+        <div class="sheet-foot"><button class="ghost save" data-act="sheet-cancel">Annulla</button></div>
+      </section>`;
+    }
+    const r=this._reminder(sheet.reminder_id);
     if(!r) return "";
     const people=(r.recipient_people||[]).map(person=>esc(person.name)).join(", ");
     let title="", body="", foot="";
@@ -554,6 +683,7 @@ class ReminderHubPanel extends HTMLElement {
   _bindSheet(){
     const root=this.shadowRoot, sheet=this._sheet;
     root.querySelectorAll("[data-snooze-choice]").forEach(btn=>btn.addEventListener("click",()=>this._action("snooze-choice",sheet.occurrence_id,{choice:btn.dataset.snoozeChoice,reminder:sheet.reminder_id})));
+    root.querySelectorAll("[data-maint-snooze-choice]").forEach(btn=>btn.addEventListener("click",()=>this._action("maint-snooze-choice",sheet.maintenance_id,{choice:btn.dataset.maintSnoozeChoice})));
     root.querySelectorAll("[data-pause-preset]").forEach(btn=>btn.addEventListener("click",()=>{
       const days=Number(btn.dataset.pausePreset);
       sheet.preset=days;
@@ -568,6 +698,206 @@ class ReminderHubPanel extends HTMLElement {
     this._toast={occurrence_id:occurrenceId,label};
     if(this._toastTimer) clearTimeout(this._toastTimer);
     this._toastTimer=setTimeout(()=>{ this._toast=null; if(!this._edit&&!this._sheet) this._render(); },8000);
+  }
+  _sensorOptions(){
+    const states=this._hass?.states||{};
+    const query=this._sensorQuery.trim().toLowerCase();
+    return Object.values(states)
+      .filter(s=>/^(sensor|input_number|number)\./.test(s.entity_id))
+      .map(s=>({id:s.entity_id,
+        name:s.attributes?.friendly_name||s.entity_id,
+        value:s.state,unit:s.attributes?.unit_of_measurement||""}))
+      .filter(s=>!query||s.name.toLowerCase().includes(query)||s.id.includes(query))
+      .sort((a,b)=>a.name.localeCompare(b.name,"it"))
+      .slice(0,30);
+  }
+  _maintEditorHtml(){
+    const m=this._maintEdit, allOptions=this._recipientOptions();
+    const recip=new Set(m.recipients||[]);
+    const options=allOptions.filter(o=>o.visible_in_creation||recip.has(o.id));
+    const chosen=allOptions.filter(o=>recip.has(o.id));
+    const derivedPeople=[...new Map(chosen.flatMap(o=>o.people||[]).map(person=>[person.id,person])).values()];
+    const sensorOn=Boolean(m.sensor_entity_id)||this._sensorOpen;
+    const sensorState=m.sensor_entity_id?this._hass?.states?.[m.sensor_entity_id]:null;
+    const sensorName=sensorState?.attributes?.friendly_name||m.sensor_entity_id;
+    return `<div class="scrim" data-act="maint-cancel"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-label="${m.maintenance_id?"Modifica":"Nuova"} manutenzione">
+      <div class="handle"></div>
+      <div class="sheet-head"><h2>${m.maintenance_id?"Modifica":"Nuova"} manutenzione</h2>
+        <button class="x" data-act="maint-cancel" aria-label="Chiudi">✕</button></div>
+      <div class="sheet-body">
+      ${this._error?`<div class="error">${esc(this._error)}</div>`:""}
+      <label>Nome</label><input id="m-name" value="${esc(m.name)}" autocomplete="off" placeholder="Es. Sale addolcitore">
+      <label>Categoria</label>
+      <div class="cat-grid">${MAINT_CATEGORIES.map(([k,l,i])=>`<button class="chip ${m.category===k?"on":""}" data-mcat="${k}" aria-pressed="${m.category===k}">${i} ${l}</button>`).join("")}</div>
+      <label>Icona</label><div class="icons">${MAINT_ICONS.map(i=>`<button data-micon="${i}" class="${m.icon===i?"on":""}" aria-label="Icona ${i}">${i}</button>`).join("")}</div>
+      <div class="row">
+        <div><label>Intervallo (giorni)</label><input id="m-interval" type="number" min="1" max="3650" value="${esc(m.interval_days??"")}" placeholder="Es. 90"></div>
+        <div><label>Preavviso (giorni)</label><input id="m-lead" type="number" min="0" max="365" value="${esc(m.lead_days??0)}"></div>
+      </div>
+      <div class="row">
+        <div><label>Ultima esecuzione</label><input id="m-last" type="date" value="${esc(m.last_done_date||"")}"></div>
+        <div><label>Prossima scadenza</label><input id="m-due" type="date" value="${esc(m.next_due_date||"")}"></div>
+      </div>
+      <div class="small">Con intervallo e ultima esecuzione la prossima scadenza si calcola da sola; puoi comunque correggerla a mano. In alternativa indica solo una data di scadenza, oppure solo il sensore con soglia.</div>
+      <label>Orario notifica</label><input id="m-time" type="time" value="${esc(m.notify_time||"09:00")}">
+      <div class="switch"><div><b>Sensore con soglia</b><div class="small">Allarme quando il valore supera la soglia (es. batteria o livello bassi).</div></div>
+        <button class="toggle ${sensorOn?"on":""}" data-msensor-toggle aria-pressed="${sensorOn}" aria-label="Sensore con soglia"></button></div>
+      ${sensorOn?`
+      <label>Sensore</label>
+      <div class="dropdown">
+        <button class="drop-btn" data-msensor-open aria-haspopup="listbox" aria-expanded="${this._sensorOpen}">
+          ${m.sensor_entity_id?`<span class="tag">📟 ${esc(sensorName)}</span><span class="small">${esc(m.sensor_entity_id)}${sensorState?` · ${esc(sensorState.state)}${esc(sensorState.attributes?.unit_of_measurement||"")}`:" · non trovato"}</span>`:`<span class="muted">Scegli un sensore</span>`}
+          <span class="chev">▾</span>
+        </button>
+        ${this._sensorOpen?`<input id="m-sensor-query" class="sensor-search" value="${esc(this._sensorQuery)}" placeholder="Cerca sensore…" autocomplete="off">
+        <div class="menu-list" role="listbox">
+          ${this._sensorOptions().length?this._sensorOptions().map(s=>`<button class="opt ${m.sensor_entity_id===s.id?"sel":""}" data-msensor="${esc(s.id)}" role="option" aria-selected="${m.sensor_entity_id===s.id}">
+            <span><span class="opt-name">📟 ${esc(s.name)}</span><span class="sub" style="display:block">${esc(s.id)} · ${esc(s.value)}${esc(s.unit)}</span></span>
+            <span class="check">✓</span></button>`).join(""):`<div class="opt">Nessun sensore trovato</div>`}
+        </div>`:""}
+      </div>
+      <div class="row">
+        <div><label>Allarme quando il valore è</label>
+          <div class="seg">
+            <button class="chip ${m.sensor_operator!=="above"?"on":""}" data-mop="below">Sotto</button>
+            <button class="chip ${m.sensor_operator==="above"?"on":""}" data-mop="above">Sopra</button>
+          </div></div>
+        <div><label>Soglia</label><input id="m-threshold" type="number" step="any" value="${esc(m.sensor_threshold??"")}" placeholder="Es. 20"></div>
+      </div>`:""}
+      <label>Chi può vederla in elenco</label>
+      <div class="seg">
+        <button class="chip ${m.visibility==="private"?"on":""}" data-mvis="private">🔒 Privato</button>
+        <button class="chip ${m.visibility==="all"?"on":""}" data-mvis="all">🌐 Tutti</button>
+      </div>
+      <div class="small">Privato: in elenco solo tu. Tutti: ogni utente di casa la vede. Fatto, Rimanda e Pausa restano solo ai destinatari.</div>
+      <label>Destinatari notifica</label>
+      <div class="dropdown">
+        <button class="drop-btn" data-mrecipients-toggle aria-haspopup="listbox" aria-expanded="${this._maintRecipientsOpen}">
+          ${chosen.length?chosen.map(o=>`<span class="tag">${esc(o.name)}</span>`).join(""):`<span class="muted">Nessun destinatario</span>`}
+          <span class="chev">▾</span>
+        </button>
+        ${this._maintRecipientsOpen?`<div class="menu-list" role="listbox" aria-multiselectable="true">
+          ${options.length?options.map(o=>`<button class="opt ${recip.has(o.id)?"sel":""}" data-mrecip="${esc(o.id)}" role="option" aria-selected="${recip.has(o.id)}">
+            <span><span class="opt-name">${o.kind==="phone"?"📱":o.kind==="group"?"👥":"⚠️"} ${esc(o.name)}</span><span class="sub" style="display:block">${esc(o.service)} · ${(o.people||[]).length?o.people.map(person=>esc(person.name)).join(", "):"nessuna persona associata"}</span></span>
+            <span class="check">✓</span></button>`).join(""):`<div class="opt">Nessun destinatario disponibile</div>`}
+        </div>`:""}
+      </div>
+      <div class="small">Ricevono la notifica e possono premere Fatto/Rimanda/Pausa: <b>${derivedPeople.length?derivedPeople.map(person=>esc(person.name)).join(", "):"nessuno"}</b>.</div>
+      <label>Note</label><textarea id="m-notes" rows="3" placeholder="Dettagli utili, dove si trova, cosa serve…">${esc(m.notes||"")}</textarea>
+      <div class="switch"><div><b>Attiva</b><div class="small">Se spenta, nessuno allarme.</div></div>
+        <button class="toggle ${m.enabled?"on":""}" data-mtoggle="enabled" aria-pressed="${Boolean(m.enabled)}" aria-label="Attiva"></button></div>
+      </div>
+      <div class="sheet-foot">
+        ${m.maintenance_id&&m.can_delete?`<button class="danger" data-act="maint-delete" data-id="${m.maintenance_id}">Elimina</button>`:""}
+        <button class="ghost" data-act="maint-cancel">Annulla</button>
+        <button class="save" data-act="maint-save">Salva</button>
+      </div>
+    </section>`;
+  }
+  _syncMaintDraft(){
+    const root=this.shadowRoot, m=this._maintEdit;
+    if(!m || !root.querySelector("#m-name")) return;
+    const val=(id)=>root.querySelector(id)?.value;
+    m.name=val("#m-name")??m.name;
+    m.interval_days=val("#m-interval")??m.interval_days;
+    m.lead_days=val("#m-lead")??m.lead_days;
+    m.last_done_date=val("#m-last")||"";
+    m.next_due_date=val("#m-due")||"";
+    m.notify_time=val("#m-time")||m.notify_time;
+    if(root.querySelector("#m-threshold")) m.sensor_threshold=val("#m-threshold")??m.sensor_threshold;
+    m.notes=val("#m-notes")??m.notes;
+  }
+  _bindMaintEditor(){
+    const root=this.shadowRoot, m=this._maintEdit;
+    const rerender=()=>{ this._syncMaintDraft(); this._render(); };
+    root.querySelectorAll("[data-mcat]").forEach(b=>b.addEventListener("click",()=>{
+      this._syncMaintDraft();
+      const presetIcons=MAINT_CATEGORIES.map(c=>c[2]);
+      m.category=b.dataset.mcat;
+      const preset=(MAINT_CATEGORIES.find(c=>c[0]===m.category)||[])[2];
+      // Icona preset segue la categoria; icona scelta a mano resta.
+      if(preset&&presetIcons.includes(m.icon)) m.icon=preset;
+      this._render();
+    }));
+    root.querySelectorAll("[data-micon]").forEach(b=>b.addEventListener("click",()=>{m.icon=b.dataset.micon;rerender();}));
+    root.querySelectorAll("[data-mvis]").forEach(b=>b.addEventListener("click",()=>{m.visibility=b.dataset.mvis;rerender();}));
+    root.querySelectorAll("[data-mop]").forEach(b=>b.addEventListener("click",()=>{m.sensor_operator=b.dataset.mop;rerender();}));
+    root.querySelectorAll("[data-mtoggle]").forEach(b=>b.addEventListener("click",()=>{
+      m[b.dataset.mtoggle]=!m[b.dataset.mtoggle]; rerender();
+    }));
+    // Intervallo/ultima esecuzione: aggiorna la scadenza calcolata.
+    const recompute=()=>{
+      this._syncMaintDraft();
+      const interval=Number(m.interval_days);
+      if(interval>0&&m.last_done_date){
+        const due=new Date(`${m.last_done_date}T12:00:00`);
+        due.setDate(due.getDate()+interval);
+        m.next_due_date=isoDateOf(due);
+      }
+      this._render();
+    };
+    root.querySelector("#m-interval")?.addEventListener("change",recompute);
+    root.querySelector("#m-last")?.addEventListener("change",recompute);
+    root.querySelector("[data-msensor-toggle]")?.addEventListener("click",()=>{
+      this._syncMaintDraft();
+      if(m.sensor_entity_id||this._sensorOpen){
+        m.sensor_entity_id=""; m.sensor_threshold=""; this._sensorOpen=false;
+      } else { this._sensorOpen=true; }
+      this._render();
+    });
+    root.querySelector("[data-msensor-open]")?.addEventListener("click",()=>{
+      this._syncMaintDraft(); this._sensorOpen=!this._sensorOpen; this._render();
+    });
+    root.querySelector("#m-sensor-query")?.addEventListener("input",(ev)=>{
+      this._syncMaintDraft(); this._sensorQuery=ev.target.value; this._render();
+      const input=this.shadowRoot.querySelector("#m-sensor-query");
+      if(input){ input.focus(); input.setSelectionRange(input.value.length,input.value.length); }
+    });
+    root.querySelectorAll("[data-msensor]").forEach(b=>b.addEventListener("click",()=>{
+      this._syncMaintDraft();
+      m.sensor_entity_id=b.dataset.msensor; this._sensorOpen=false; this._render();
+    }));
+    root.querySelector("[data-mrecipients-toggle]")?.addEventListener("click",()=>{
+      this._syncMaintDraft(); this._maintRecipientsOpen=!this._maintRecipientsOpen; this._render();
+    });
+    root.querySelectorAll("[data-mrecip]").forEach(b=>b.addEventListener("click",()=>{
+      this._syncMaintDraft();
+      const id=b.dataset.mrecip, selected=new Set(m.recipients||[]);
+      if(selected.has(id)) selected.delete(id); else selected.add(id);
+      m.recipients=[...selected]; this._maintRecipientsOpen=true; this._render();
+    }));
+    if(this._focusEditor){
+      this._focusEditor=false;
+      root.querySelector("#m-name")?.focus();
+    }
+  }
+  _collectMaintenance(){
+    this._syncMaintDraft();
+    const m=this._maintEdit;
+    if(!String(m.name||"").trim()) throw new Error("Dai un nome alla manutenzione");
+    const interval=m.interval_days===""||m.interval_days===null||m.interval_days===undefined
+      ? null : Number(m.interval_days);
+    const threshold=m.sensor_threshold===""||m.sensor_threshold===null||m.sensor_threshold===undefined
+      ? null : Number(String(m.sensor_threshold).replace(",","."));
+    if(m.sensor_entity_id&&threshold===null) throw new Error("Indica la soglia del sensore");
+    if(!interval&&!m.next_due_date&&!m.sensor_entity_id)
+      throw new Error("Scegli un intervallo, una scadenza o un sensore con soglia");
+    return {
+      maintenance_id:m.maintenance_id||undefined,
+      name:m.name, category:m.category, icon:m.icon, notes:m.notes||"",
+      enabled:Boolean(m.enabled),
+      interval_days:interval,
+      last_done_date:m.last_done_date||null,
+      next_due_date:m.next_due_date||null,
+      lead_days:Number(m.lead_days||0),
+      notify_time:m.notify_time||"09:00",
+      sensor_entity_id:m.sensor_entity_id||null,
+      sensor_operator:m.sensor_operator||"below",
+      sensor_threshold:m.sensor_entity_id?threshold:null,
+      recipients:m.recipients||[],
+      visibility:m.visibility,
+    };
   }
   _editorHtml(){
     const r=this._edit, allOptions=this._recipientOptions();
@@ -854,9 +1184,57 @@ class ReminderHubPanel extends HTMLElement {
         await this._hass.callWS({type:"reminder_hub/resume",reminder_id:id});
         await this._load(); return;
       }
+      if(act==="maint-new"){
+        this._maintEdit=this._blankMaintenance(); this._error="";
+        this._maintRecipientsOpen=false; this._sensorOpen=false; this._sensorQuery="";
+        this._focusEditor=true; this._render(); return;
+      }
+      if(act==="maint-edit"){
+        const item=this._maintenance(id);
+        this._maintEdit={...item,recipients:[...(item.recipients||[])],
+          interval_days:item.interval_days??"",sensor_threshold:item.sensor_threshold??"",
+          sensor_entity_id:item.sensor_entity_id||"",
+          last_done_date:item.last_done_date||"",next_due_date:item.next_due_date||""};
+        this._error=""; this._maintRecipientsOpen=false;
+        this._sensorOpen=false; this._sensorQuery="";
+        this._focusEditor=true; this._render(); return;
+      }
+      if(act==="maint-cancel"){
+        this._maintEdit=null; this._error="";
+        this._maintRecipientsOpen=false; this._sensorOpen=false; this._render(); return;
+      }
+      if(act==="maint-save"){
+        await this._hass.callWS({type:"reminder_hub/maintenance_save",...this._collectMaintenance()});
+        this._maintEdit=null; this._maintRecipientsOpen=false; this._sensorOpen=false;
+        await this._load(); return;
+      }
+      if(act==="maint-delete"){
+        if(!confirm("Eliminare questa manutenzione?")) return;
+        await this._hass.callWS({type:"reminder_hub/maintenance_delete",maintenance_id:id});
+        this._maintEdit=null; await this._load(); return;
+      }
+      if(act==="maint-done"){
+        await this._hass.callWS({type:"reminder_hub/maintenance_done",maintenance_id:id});
+        await this._load(); return;
+      }
+      if(act==="maint-snooze-open"){
+        this._sheet={kind:"maint-snooze",maintenance_id:id}; this._error=""; this._render(); return;
+      }
+      if(act==="maint-snooze-choice"){
+        await this._hass.callWS({type:"reminder_hub/maintenance_snooze",maintenance_id:id,choice:dataset.choice});
+        this._sheet=null; await this._load(); return;
+      }
+      if(act==="maint-pause"){
+        await this._hass.callWS({type:"reminder_hub/maintenance_pause",maintenance_id:id});
+        await this._load(); return;
+      }
+      if(act==="maint-resume"){
+        await this._hass.callWS({type:"reminder_hub/maintenance_resume",maintenance_id:id});
+        await this._load(); return;
+      }
       if(act==="sheet-cancel"){ this._sheet=null; this._error=""; this._render(); return; }
     }catch(e){ this._error=e?.message||String(e); this._render(); }
   }
 }
-const PANEL_TAG = "reminder-hub-panel-0-1-23";
+const PANEL_TAG = "reminder-hub-panel-0-1-24";
 if (!customElements.get(PANEL_TAG)) customElements.define(PANEL_TAG, ReminderHubPanel);
