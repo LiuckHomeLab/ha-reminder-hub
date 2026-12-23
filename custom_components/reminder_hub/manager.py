@@ -1124,6 +1124,98 @@ class ReminderHubManager:
                 ]
             return dict(open_occs[0]) if open_occs else None
 
+    async def async_create_personal_reminder(
+        self, user_id: str | None, title: Any, message: Any, due_at: Any
+    ) -> dict[str, Any]:
+        """Promemoria personale una tantum per l'utente (Condividi).
+
+        Destinatario: il telefono (o i telefoni) associati alla
+        persona nel catalogo destinatari, mai un gruppo e mai un
+        destinatario scelto dal chiamante. Visibilità privata,
+        proprietario l'utente stesso. ``due_at`` accetta datetime o
+        stringa ISO: con fuso viene convertito nell'ora locale di
+        Home Assistant, senza fuso è interpretato come ora locale.
+        Deve essere nel futuro; i secondi vengono arrotondati al
+        minuto successivo (gli orari promemoria sono HH:MM).
+        Errori: ``PermissionError`` senza utente o utente sconosciuto,
+        ``ValueError`` per titolo/nota/data non validi o nessun
+        telefono associato.
+        """
+        if not user_id or not isinstance(user_id, str):
+            raise PermissionError("utente richiesto per creare il promemoria")
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("titolo richiesto")
+        if message is None:
+            message = ""
+        if not isinstance(message, str):
+            raise ValueError("nota non valida")
+        now = dt_util.now()
+        due = due_at
+        if isinstance(due, str):
+            due = dt_util.parse_datetime(due.strip())
+        if not isinstance(due, type(now)):
+            raise ValueError("data/ora non valida")
+        if due.tzinfo is None:
+            due = due.replace(tzinfo=now.tzinfo)
+        else:
+            due = due.astimezone(now.tzinfo)
+        if due.second or due.microsecond:
+            due = due.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        if due <= now:
+            raise ValueError("la data del promemoria deve essere nel futuro")
+        async with self._lock:
+            data = await self._loaded()
+            catalog, _catalog_by_id, people = await self._recipient_catalog(data)
+            if user_id not in people:
+                raise PermissionError("utente sconosciuto")
+            phones = [
+                entry["id"] for entry in catalog
+                if entry.get("kind") == "phone"
+                and not entry.get("advanced")
+                and user_id in (entry.get("user_ids") or [])
+            ]
+            if not phones:
+                raise ValueError(
+                    "nessun telefono associato a questo utente: "
+                    "collega il telefono alla persona in Home Assistant"
+                )
+            if len(data["reminders"]) >= MAX_REMINDERS:
+                raise ValueError(f"massimo {MAX_REMINDERS} promemoria")
+            try:
+                record = normalize_reminder(
+                    {
+                        "title": title.strip(),
+                        "message": message.strip(),
+                        "icon": "🔔",
+                        "enabled": True,
+                        "times": [due.strftime("%H:%M")],
+                        "recurrence": "once",
+                        "once_date": due.date().isoformat(),
+                        "auto_delete": "none",
+                        "recipients": phones,
+                        "visibility": "private",
+                        "require_confirmation": True,
+                        "allow_snooze": True,
+                    },
+                    user_id=user_id,
+                    now_iso=_now_iso(),
+                )
+            except ReminderError as err:
+                raise ValueError(str(err)) from err
+            data["reminders"][record["reminder_id"]] = record
+            self._log(data, "created", record, None, user_id, via="phone_create")
+            await self._save()
+        self._notify_listeners()
+        return {
+            "id": record["reminder_id"],
+            "reminder_id": record["reminder_id"],
+            "title": record["title"],
+            "message": record["message"],
+            "due_at": due.isoformat(),
+            "recipients": list(record["recipients"]),
+            "visibility": record["visibility"],
+        }
+
     async def async_unsnooze(self, occ_id: str, user_id, is_admin) -> dict:
         """Annulla rimando (toast): torna da fare, solo destinatario."""
         async with self._lock:

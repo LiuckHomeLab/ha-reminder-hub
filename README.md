@@ -133,6 +133,14 @@ prossime di oggi **solo del destinatario effettivo**, e
 `async_snooze(user_id, reminder_id, minutes=60)` idempotenti, che
 ritornano il summary aggiornato. Permessi lato server come pannello e
 notifiche: proprietario, admin e visibilità Tutti non danno bypass.
+`async_create(user_id, title, message, due_at)` (funzione Condividi) crea
+un promemoria personale una tantum per quell'utente, destinatario il suo
+telefono associato alla persona, visibilità privata, e ritorna
+`{id, reminder_id, title, message, due_at, recipients, visibility}`;
+`due_at` datetime o ISO 8601 (con fuso convertito in ora locale, senza
+fuso ora locale) deve essere nel futuro. Utente mancante/sconosciuto:
+`PermissionError`; titolo/nota/data non validi o nessun telefono
+associato: `ValueError`.
 
 ## Limiti
 

@@ -487,3 +487,96 @@ def test_phone_api_registered_with_multi_entry_cleanup():
     assert 'data.pop("phone_api", None)' in init
     # Con altre entry rimaste phone_api resta, ripuntata all'ultima.
     assert "next(reversed(phone_apis.values()))" in init
+
+
+def test_create_personal_once_for_user_phone():
+    manager_mod, phone_mod = _load_modules()
+    clock = Clock(manager_mod)
+
+    async def scenario():
+        _, manager, api = _api(manager_mod, phone_mod, [])
+        created = await api.async_create(
+            "giulia", "  Comprare il latte  ", "Condividi da app",
+            "2026-12-20T18:30:00+00:00",
+        )
+        assert created["id"] == created["reminder_id"]
+        assert created["title"] == "Comprare il latte"
+        assert created["message"] == "Condividi da app"
+        assert created["due_at"] == "2026-12-20T18:30:00+00:00"
+        assert created["recipients"] == ["mobile_app_telefono_giulia"]
+        assert created["visibility"] == "private"
+        record = manager._data["reminders"][created["id"]]
+        assert record["recurrence"] == "once"
+        assert record["once_date"] == "2026-12-20"
+        assert record["times"] == ["18:30"]
+        assert record["owner_id"] == "giulia"
+        assert record["require_confirmation"] is True
+        assert record["allow_snooze"] is True
+        # Compare nelle prossime di oggi solo per Giulia.
+        summary = await api.async_summary("giulia")
+        assert [i["id"] for i in summary["next_today"]] == [created["id"]]
+        assert (await api.async_summary("luca"))["next_today"] == []
+        # Datetime con fuso diverso: convertito in ora locale (UTC qui),
+        # secondi arrotondati al minuto successivo.
+        from datetime import timezone as _tz, timedelta as _td
+        rome = _tz(_td(hours=1))
+        created2 = await api.async_create(
+            "luca", "Chiamare", None,
+            datetime(2026, 12, 21, 9, 0, 30, tzinfo=rome),
+        )
+        assert created2["due_at"] == "2026-12-21T08:01:00+00:00"
+        assert created2["recipients"] == ["mobile_app_telefono_luca"]
+        assert created2["message"] == ""
+        # Senza fuso: interpretato come ora locale.
+        created3 = await api.async_create(
+            "luca", "Senza fuso", "", datetime(2026, 12, 22, 7, 15)
+        )
+        assert created3["due_at"] == "2026-12-22T07:15:00+00:00"
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        clock.restore()
+
+
+def test_create_validation_and_permissions():
+    manager_mod, phone_mod = _load_modules()
+    clock = Clock(manager_mod)
+
+    async def scenario():
+        hass, manager, api = _api(manager_mod, phone_mod, [])
+        future = "2026-12-21T09:00:00+00:00"
+        await _assert_raises(
+            api.async_create(None, "X", "", future), PermissionError)
+        await _assert_raises(
+            api.async_create("sconosciuto", "X", "", future), PermissionError,
+            "sconosciuto")
+        await _assert_raises(
+            api.async_create("luca", "  ", "", future), ValueError, "titolo")
+        await _assert_raises(
+            api.async_create("luca", "x" * 81, "", future), ValueError)
+        await _assert_raises(
+            api.async_create("luca", "X", "y" * 301, future), ValueError)
+        await _assert_raises(
+            api.async_create("luca", "X", 42, future), ValueError, "nota")
+        await _assert_raises(
+            api.async_create("luca", "X", "", "non una data"), ValueError)
+        await _assert_raises(
+            api.async_create("luca", "X", "", None), ValueError)
+        # Passato e presente: rifiutati.
+        await _assert_raises(
+            api.async_create("luca", "X", "", "2026-12-20T07:59:00+00:00"),
+            ValueError, "futuro")
+        await _assert_raises(
+            api.async_create("luca", "X", "", NOW), ValueError, "futuro")
+        assert manager._data["reminders"] == {}  # niente creato
+        # Utente senza telefono associato: errore chiaro, niente creato.
+        hass.services.available = {"famiglia"}
+        await _assert_raises(
+            api.async_create("luca", "X", "", future), ValueError, "telefono")
+        assert manager._data["reminders"] == {}
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        clock.restore()

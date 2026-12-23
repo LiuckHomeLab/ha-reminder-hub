@@ -40,6 +40,20 @@ Contratto (tutti i metodi sono coroutine):
   manager a 5..1440). Idempotenti: se non c'è più nulla da gestire
   (già fatto, anche con auto-eliminazione dopo conferma, o già
   rimandata) ritornano il summary senza modificare nulla.
+- ``async_create(user_id, title, message, due_at)`` -> dict
+  ``{id, reminder_id, title, message, due_at, recipients,
+  visibility}``: crea un promemoria personale **una tantum** per
+  quell'utente (funzione Condividi di Habix Home), proprietario e
+  unico destinatario tramite il suo telefono associato alla persona
+  (mai gruppi, mai destinatari scelti dal chiamante), visibilità
+  privata, conferma e rimanda attivi. ``due_at`` è un ``datetime``
+  o una stringa ISO 8601: con fuso viene convertito nell'ora locale
+  di Home Assistant, senza fuso è ora locale; deve essere nel
+  futuro e i secondi sono arrotondati al minuto successivo.
+  Validazione lato server nel manager: senza utente o utente
+  sconosciuto -> ``PermissionError``; titolo vuoto/troppo lungo,
+  nota troppo lunga, data non valida/passata o nessun telefono
+  associato all'utente -> ``ValueError``.
 """
 
 from __future__ import annotations
@@ -171,6 +185,23 @@ class ReminderHubPhoneApi:
             "items": items,
             "next_today": next_today,
         }
+
+    async def async_create(
+        self,
+        user_id: str | None,
+        title: str,
+        message: str | None,
+        due_at: Any,
+    ) -> dict[str, Any]:
+        """Crea un promemoria personale una tantum per l'utente.
+
+        Contratto Condividi: vedi docstring del modulo. La
+        validazione (utente, telefono destinatario, titolo/nota,
+        data futura e fuso) è lato server nel manager.
+        """
+        return await self._manager.async_create_personal_reminder(
+            user_id, title, message, due_at
+        )
 
     async def async_done(
         self, user_id: str | None, reminder_id: str
